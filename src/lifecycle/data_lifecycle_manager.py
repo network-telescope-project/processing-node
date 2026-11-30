@@ -271,7 +271,7 @@ class DataLifecycleManager:
 
         PCAPS_QUARANTINED.inc()
         self.update_quarantine_gauge()
-        alerts.send(f"PCAP QUARANTINED: {sensor_id}/{filepath.name} - {reason}", logging.ERROR)
+        alerts.send(f"FILE QUARANTINED: {sensor_id}/{filepath.name} - {reason}", logging.ERROR)
 
     def update_quarantine_gauge(self) -> None:
         files = list(self._quarantine_dir.glob("*/*.pcap"))
@@ -282,7 +282,7 @@ class DataLifecycleManager:
         """Compress leftovers, then enforce retention (age, size cap, minimum free disk)."""
         for tmp in self._archive_dir.glob("*/*.tmp"):
             tmp.unlink(missing_ok=True)
-        for raw in sorted(self._archive_dir.glob("*/*.pcap")):
+        for raw in sorted([*self._archive_dir.glob("*/*.pcap"), *self._archive_dir.glob("*/responder_*.tsv")]):
             self._compress(raw)
         self.prune_archive()
 

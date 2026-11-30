@@ -20,6 +20,11 @@ SECONDS_SINCE_LAST_FILE = Gauge(
     "Seconds since the newest PCAP file (by modification time, ~capture time) of the sensor reached the processing node",
     ["sensor"],
 )
+SECONDS_SINCE_LAST_RESPONDER_LOG = Gauge(
+    "telescope_seconds_since_last_responder_log",
+    "Seconds since the newest event log of the sensor's responder (by modification time) reached the processing node",
+    ["sensor"],
+)
 SEQUENCE_GAPS = Counter(
     "telescope_capture_sequence_gaps_total",
     "Capture files missing from a sensor's numbering (lost, overwritten or never transferred)",
@@ -28,6 +33,8 @@ SEQUENCE_GAPS = Counter(
 
 # capture_<sequence>_<YYYYMMDDHHMMSS>.pcap
 CAPTURE_FILE = re.compile(r"^capture_(\d+)_(\d{14})\.pcap(\.zst)?$")
+# responder_<sequence>_<YYYYMMDDHHMMSS>.tsv
+RESPONDER_FILE = re.compile(r"^responder_\d+_\d{14}\.tsv(\.zst)?$")
 INGEST_STALE_SECONDS = int(os.environ.get("INGEST_STALE_SECONDS", "7200"))
 GAP_GRACE_SECONDS = 3 * 3600
 GAP_LOOKBACK_SECONDS = 24 * 3600
@@ -78,9 +85,48 @@ class IngestWatchdog:
         except Exception as e:
             logger.warning(f"Could not read the sensor registry, checking the sensors seen in the files: {e}")
             sensors = sorted(files)
+        logs = self._newest_responder_logs()
         for sensor in sensors:
             self._check_stale(sensor, now, files.get(sensor, []))
             self._check_gaps(sensor, now, files.get(sensor, []))
+            self._check_responder_logs(sensor, now, logs.get(sensor))
+
+    def _newest_responder_logs(self) -> dict[str, tuple[str, float]]:
+        """(name, mtime) of the newest responder event log of each sensor, in the inbox or the archive"""
+        newest: dict[str, tuple[str, float]] = {}
+        for root in (self._inbox, self._archive):
+            for sub in root.iterdir():
+                if not sub.is_dir():
+                    continue
+                for p in sub.iterdir():
+                    if not RESPONDER_FILE.match(p.name):
+                        continue
+                    try:
+                        mtime = p.stat().st_mtime
+                    except FileNotFoundError:
+                        continue    # moved by the ingest while listing
+                    if sub.name not in newest or mtime > newest[sub.name][1]:
+                        newest[sub.name] = (p.name, mtime)
+        return newest
+
+    def _check_responder_logs(self, sensor: str, now: float, newest: tuple[str, float] | None) -> None:
+        running = self._prom.value(
+            f'max(nt_unit_active{{job="capturing-node",sensor="{sensor}",unit="nt-responder.service"}})'
+        )
+        age = now - (newest[1] if newest else self._started)
+        if running == 1.0:
+            SECONDS_SINCE_LAST_RESPONDER_LOG.labels(sensor=sensor).set(age)
+        problem = None
+        if running == 1.0 and age > INGEST_STALE_SECONDS:
+            problem = (
+                f"{sensor}: NO NEW RESPONDER LOGS for {age / 3600:.1f} h although nt-responder runs "
+                f"(newest: {newest[0] if newest else 'none yet'}): check nt-file-detector and the transfer"
+            )
+        self._conditions.update(
+            (sensor, "responder_logs"), problem,
+            f"{sensor}: responder logs are arriving again (newest: {newest[0] if newest else '-'})",
+            level=logging.ERROR,
+        )
 
     def _check_stale(self, sensor: str, now: float, files: list[tuple[Path, float]]) -> None:
         newest = max(files, key=lambda f: f[1]) if files else None

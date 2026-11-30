@@ -27,7 +27,8 @@ from src.registry.branches import MAX_BYTES as MANIFEST_MAX_BYTES, ManifestError
 from src.registry.sensor_registry import LOCAL_SENSOR_ID, SENSOR_ID, RegistryError, SensorNotReady, SensorRegistry
 from src.health.health_monitoring_manager import HealthMonitoringManager
 from src.health.ingest_watchdog import IngestWatchdog
-from src.db import get_client
+from src.db import ensure_schema, get_client
+from src.responder.event_log import LOG_FILE as RESPONDER_LOG, EventLogError, EventLogStore, LogStats, read_chunks
 
 logging.basicConfig(
     level=logging.INFO,
@@ -166,6 +167,49 @@ def process_branch_manifest(filepath: Path, lifecycle: DataLifecycleManager, reg
     return False
 
 
+def process_responder_log(
+    filepath: Path, sensor_id: str, store: EventLogStore, lifecycle: DataLifecycleManager, registry: SensorRegistry
+) -> bool:
+    """Load one event log of the responder (responder_*.tsv) into telescope.responder_events.
+    Returns True if the file was held in the inbox (sensor not ready)."""
+    try:
+        try:
+            darknet = registry.darknet_for(sensor_id, datetime.fromtimestamp(filepath.stat().st_mtime, timezone.utc))
+        except SensorNotReady as e:
+            lifecycle.report_held(sensor_id, str(e))
+            return True
+        sha256 = file_sha256(filepath)
+        if store.already_ingested(sha256):
+            logger.info(f"{filepath.name} is already in the responder ingest log, archiving without loading it again.")
+            lifecycle.archive_pcap(filepath, sensor_id)
+            return False
+
+        store.remove_partial_rows(sensor_id, filepath.name)
+        stats = LogStats()
+        try:
+            for chunk in read_chunks(filepath, darknet, stats, INSERT_BATCH_SIZE):
+                stats.inserted += store.save(chunk, sensor_id, filepath.name)
+        except (EventLogError, UnicodeDecodeError) as e:
+            store.remove_partial_rows(sensor_id, filepath.name)
+            lifecycle.quarantine_pcap(filepath, sensor_id, str(e), sha256)
+            return False
+
+        message = "; ".join(stats.first_errors or [])
+        store.log_file(filepath, sensor_id, sha256, "ingested", stats, message)
+        if stats.malformed or stats.out_of_scope:
+            alerts.send(
+                f"{sensor_id}: RESPONDER LOG {filepath.name}: {stats.malformed} unreadable line(s), {stats.out_of_scope} "
+                f"for addresses outside the sensor's darknet, skipped ({stats.inserted} loaded). {message}",
+                logging.WARNING,
+            )
+        lifecycle.archive_pcap(filepath, sensor_id)
+        logger.info(f"Done: {sensor_id}/{filepath.name} - {stats.inserted} responder events loaded ({stats.lines} lines).")
+    except Exception as e:
+        logger.exception(f"Failed to process {sensor_id}/{filepath.name}: {e}")
+        failed_files.append(f"{sensor_id}/{filepath.name}: {str(e)[:200]}")
+    return False
+
+
 def run_jobs() -> None:
     try:
         schedule.run_pending()
@@ -178,6 +222,7 @@ def scan_inbox(
     enricher: MetadataEnricher,
     lifecycle: DataLifecycleManager,
     registry: SensorRegistry,
+    responder_store: EventLogStore,
 ) -> None:
     candidates: set[Path] = set()
 
@@ -207,6 +252,14 @@ def scan_inbox(
     for manifest in sorted(PCAP_INBOX_DIR.glob("*/branches_*.tsv")):
         if SENSOR_ID.match(manifest.parent.name) and (now - manifest.stat().st_mtime) > READY_AGE_SECONDS:
             held += process_branch_manifest(manifest, lifecycle, registry)
+
+    # The responder's event logs (directly in the inbox)
+    for log in sorted([*PCAP_INBOX_DIR.glob("responder_*.tsv"), *PCAP_INBOX_DIR.glob("*/responder_*.tsv")]):
+        sensor_id = sensor_of(log)
+        if sensor_id is None or not RESPONDER_LOG.match(log.name) or (now - log.stat().st_mtime) <= READY_AGE_SECONDS:
+            continue
+        run_jobs()
+        held += process_responder_log(log, sensor_id, responder_store, lifecycle, registry)
 
     for filepath in sorted(candidates):
         run_jobs()
@@ -246,12 +299,14 @@ def main() -> None:
     logger.info(f"Prometheus metrics available on :{metrics_port}/metrics")
 
     db = get_client()
+    ensure_schema(db)
     registry = SensorRegistry(db)
     if not registry.darknet_for(LOCAL_SENSOR_ID, datetime.now(tz=timezone.utc)):
         logger.warning("DARKNET_NETS is empty - files directly in the inbox are not filtered on the destination (local mode only)")
     parser = PcapParser()
     enricher = MetadataEnricher()
     lifecycle = DataLifecycleManager(db)
+    responder_store = EventLogStore(db)
     health_mgr = HealthMonitoringManager(db, registry)
 
     lifecycle.ensure_dirs(PCAP_INBOX_DIR)
@@ -280,7 +335,7 @@ def main() -> None:
 
     while not shutdown["requested"]:
         try:
-            scan_inbox(parser, enricher, lifecycle, registry)
+            scan_inbox(parser, enricher, lifecycle, registry, responder_store)
         except Exception as e:
             logger.exception(f"Unexpected error in main loop: {e}")
         run_jobs()

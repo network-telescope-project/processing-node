@@ -40,6 +40,15 @@ CAPTURE_METRICS = {
     "unsent_files": "max(nt_unsent_files{SEL})",
     "unsent_oldest_s": "max(nt_unsent_oldest_seconds{SEL})",
 }
+# Written by nt-responder itself (/run/nt-metrics/nt_responder.prom); absent while RESPONDER_MODE=off
+RESPONDER_METRICS = {
+    "age_s": "time() - max(nt_responder_updated_seconds{SEL})",
+    "send_failures": "sum(increase(nt_responder_send_failures_total{SEL}[15m]))",
+    "ring_drops": "sum(increase(nt_responder_ring_drops_total{SEL}[15m]))",
+    "cap_dropped": 'sum(increase(nt_responder_events_total{SEL,event="cap_dropped"}[15m]))',
+    "table_full": 'sum(increase(nt_responder_events_total{SEL,event="conn_table_full"}[15m]))',
+}
+RESPONDER_MAX_AGE = 120
 INTEGER_COLUMNS = {"clock_synced", "capture_running", "capture_last_loss", "units_down", "unsent_files", "unsent_oldest_s"}
 
 HEALTH_COLUMNS = [
@@ -117,6 +126,7 @@ class HealthMonitoringManager:
                 m["down_units"] = sorted(
                     labels.get("unit", "?") for labels, _ in self._prom.series(f"nt_unit_active{{{sel}}} == 0") or []
                 )
+                m["responder"] = {k: self._prom.value(q.replace("SEL", sel)) for k, q in RESPONDER_METRICS.items()}
         for column, query in queries.items():
             m[column] = self._prom.value(query.replace("SEL", sel))
 
@@ -194,8 +204,30 @@ class HealthMonitoringManager:
                 f"{m['unsent_files']:.0f} PCAP FILES NOT TRANSFERRED (oldest {(m['unsent_oldest_s'] or 0) / 3600:.1f} h): beyond {m['ring_limit']:.0f} files the node deletes the oldest",
                 "the transfer has caught up", level=logging.ERROR,
             )
+        self._check_responder(m.get("responder") or {}, check)
         self._report_drops(node, m)
         return problems
+
+    @staticmethod
+    def _check_responder(r: dict[str, Any], check) -> None:
+        """nt-responder, while it runs (has its own metrics)"""
+        if r.get("age_s") is None:
+            return
+        check("responder_stuck", r["age_s"] > RESPONDER_MAX_AGE,
+              f"RESPONDER STUCK: its metrics were last written {r['age_s']:.0f} s ago (journalctl -u nt-responder)",
+              "the responder is updating its metrics again", after=2, level=logging.ERROR)
+        n = r.get("send_failures") or 0
+        check("responder_send", n >= 1, f"RESPONDER CANNOT SEND: the kernel refused {n:.0f} packet(s) in 15 min "
+              "(journalctl -u nt-responder)", "the responder sends again", level=logging.ERROR)
+        n = r.get("ring_drops") or 0
+        check("responder_ring", n >= 1, f"RESPONDER LOSES PACKETS: {n:.0f} lost in its receive ring in 15 min "
+              "(more traffic than it can handle)", "the responder keeps up again")
+        n = r.get("cap_dropped") or 0
+        check("responder_cap", n >= 1, f"RESPONDER AT ITS CAP: {n:.0f} replies dropped by RESPONDER_MAX_PPS in 15 min "
+              "(a flood, or our addresses used as a reflector?)", "the responder is below its cap again")
+        n = r.get("table_full") or 0
+        check("responder_table", n >= 1, f"RESPONDER CONNECTION TABLE FULL: {n:.0f} connection(s) not tracked in 15 min "
+              "(RESPONDER_MAX_CONNS)", "the responder's connection table has room again")
 
     def _report_drops(self, node: str, m: dict[str, Any]) -> None:
         """dumpcap says how many packets it lost when it stops"""
