@@ -1,0 +1,682 @@
+{
+ "uid": "nt-responder",
+ "title": "Network Telescope - Responder",
+ "tags": [
+  "network-telescope"
+ ],
+ "timezone": "browser",
+ "schemaVersion": 39,
+ "version": 1,
+ "refresh": "5m",
+ "time": {
+  "from": "now-24h",
+  "to": "now"
+ },
+ "graphTooltip": 1,
+ "editable": true,
+ "links": [
+  {
+   "type": "dashboards",
+   "title": "Dashboards",
+   "tags": [
+    "network-telescope"
+   ],
+   "asDropdown": false,
+   "keepTime": true
+  }
+ ],
+ "templating": {
+  "list": [
+   {
+    "name": "sensor",
+    "label": "Sensor",
+    "type": "query",
+    "multi": true,
+    "includeAll": true,
+    "refresh": 2,
+    "sort": 1,
+    "current": {
+     "text": [
+      "All"
+     ],
+     "value": [
+      "$__all"
+     ]
+    },
+    "datasource": {
+     "type": "grafana-clickhouse-datasource",
+     "uid": "clickhouse-telescope"
+    },
+    "query": "SELECT DISTINCT sensor_id FROM telescope.pcap_ingest_log ORDER BY sensor_id",
+    "definition": "SELECT DISTINCT sensor_id FROM telescope.pcap_ingest_log ORDER BY sensor_id"
+   }
+  ]
+ },
+ "panels": [
+  {
+   "type": "stat",
+   "title": "Live since",
+   "description": "First packet the responder really sent (dry_run = 0). Before it: passive baseline, then dry-run",
+   "gridPos": {
+    "x": 0,
+    "y": 0,
+    "w": 4,
+    "h": 4
+   },
+   "fieldConfig": {
+    "defaults": {
+     "unit": "dateTimeAsIso",
+     "color": {
+      "mode": "fixed",
+      "fixedColor": "text"
+     }
+    },
+    "overrides": []
+   },
+   "options": {
+    "reduceOptions": {
+     "calcs": [
+      "lastNotNull"
+     ],
+     "fields": "",
+     "values": false
+    },
+    "colorMode": "none",
+    "graphMode": "none",
+    "textMode": "value",
+    "justifyMode": "auto"
+   },
+   "targets": [
+    {
+     "refId": "A",
+     "editorType": "sql",
+     "queryType": "table",
+     "format": 1,
+     "rawSql": "SELECT toUnixTimestamp64Milli(min(ts)) AS since FROM telescope.responder_events WHERE dry_run = 0 AND sensor_id IN (${sensor:singlequote})"
+    }
+   ],
+   "id": 1,
+   "datasource": {
+    "type": "grafana-clickhouse-datasource",
+    "uid": "clickhouse-telescope"
+   }
+  },
+  {
+   "type": "stat",
+   "title": "SYN-ACKs sent",
+   "description": "In the time range",
+   "gridPos": {
+    "x": 4,
+    "y": 0,
+    "w": 4,
+    "h": 4
+   },
+   "fieldConfig": {
+    "defaults": {
+     "unit": "short",
+     "color": {
+      "mode": "fixed",
+      "fixedColor": "text"
+     }
+    },
+    "overrides": []
+   },
+   "options": {
+    "reduceOptions": {
+     "calcs": [
+      "lastNotNull"
+     ],
+     "fields": "",
+     "values": false
+    },
+    "colorMode": "none",
+    "graphMode": "none",
+    "textMode": "value",
+    "justifyMode": "auto"
+   },
+   "targets": [
+    {
+     "refId": "A",
+     "editorType": "sql",
+     "queryType": "table",
+     "format": 1,
+     "rawSql": "SELECT count() FROM telescope.responder_events WHERE dry_run = 0 AND sensor_id IN (${sensor:singlequote}) AND $__timeFilter(ts) AND action = 'synack'"
+    }
+   ],
+   "id": 2,
+   "datasource": {
+    "type": "grafana-clickhouse-datasource",
+    "uid": "clickhouse-telescope"
+   }
+  },
+  {
+   "type": "stat",
+   "title": "Data ACKs sent",
+   "description": "r-regular only: acknowledged data and FINs of proven connections, in the time range",
+   "gridPos": {
+    "x": 8,
+    "y": 0,
+    "w": 4,
+    "h": 4
+   },
+   "fieldConfig": {
+    "defaults": {
+     "unit": "short",
+     "color": {
+      "mode": "fixed",
+      "fixedColor": "text"
+     }
+    },
+    "overrides": []
+   },
+   "options": {
+    "reduceOptions": {
+     "calcs": [
+      "lastNotNull"
+     ],
+     "fields": "",
+     "values": false
+    },
+    "colorMode": "none",
+    "graphMode": "none",
+    "textMode": "value",
+    "justifyMode": "auto"
+   },
+   "targets": [
+    {
+     "refId": "A",
+     "editorType": "sql",
+     "queryType": "table",
+     "format": 1,
+     "rawSql": "SELECT count() FROM telescope.responder_events WHERE dry_run = 0 AND sensor_id IN (${sensor:singlequote}) AND $__timeFilter(ts) AND action = 'ack'"
+    }
+   ],
+   "id": 3,
+   "datasource": {
+    "type": "grafana-clickhouse-datasource",
+    "uid": "clickhouse-telescope"
+   }
+  },
+  {
+   "type": "stat",
+   "title": "RSTs sent",
+   "description": "In the time range (r-irregular sends 2 per connection, as Spoki)",
+   "gridPos": {
+    "x": 12,
+    "y": 0,
+    "w": 4,
+    "h": 4
+   },
+   "fieldConfig": {
+    "defaults": {
+     "unit": "short",
+     "color": {
+      "mode": "fixed",
+      "fixedColor": "text"
+     }
+    },
+    "overrides": []
+   },
+   "options": {
+    "reduceOptions": {
+     "calcs": [
+      "lastNotNull"
+     ],
+     "fields": "",
+     "values": false
+    },
+    "colorMode": "none",
+    "graphMode": "none",
+    "textMode": "value",
+    "justifyMode": "auto"
+   },
+   "targets": [
+    {
+     "refId": "A",
+     "editorType": "sql",
+     "queryType": "table",
+     "format": 1,
+     "rawSql": "SELECT count() FROM telescope.responder_events WHERE dry_run = 0 AND sensor_id IN (${sensor:singlequote}) AND $__timeFilter(ts) AND action = 'rst'"
+    }
+   ],
+   "id": 4,
+   "datasource": {
+    "type": "grafana-clickhouse-datasource",
+    "uid": "clickhouse-telescope"
+   }
+  },
+  {
+   "type": "stat",
+   "title": "Sources sending payload to answered addresses",
+   "description": "Since the go-live, in the time range",
+   "gridPos": {
+    "x": 16,
+    "y": 0,
+    "w": 4,
+    "h": 4
+   },
+   "fieldConfig": {
+    "defaults": {
+     "unit": "short",
+     "color": {
+      "mode": "fixed",
+      "fixedColor": "text"
+     }
+    },
+    "overrides": []
+   },
+   "options": {
+    "reduceOptions": {
+     "calcs": [
+      "lastNotNull"
+     ],
+     "fields": "",
+     "values": false
+    },
+    "colorMode": "none",
+    "graphMode": "none",
+    "textMode": "value",
+    "justifyMode": "auto"
+   },
+   "targets": [
+    {
+     "refId": "A",
+     "editorType": "sql",
+     "queryType": "table",
+     "format": 1,
+     "rawSql": "WITH cur AS (SELECT sensor_id, ip, branch FROM mgmt.ip_branches WHERE flag = '' AND sensor_id IN (${sensor:singlequote}) AND (sensor_id, valid_from) IN (SELECT sensor_id, max(valid_from) FROM mgmt.ip_branches GROUP BY sensor_id)), live AS (SELECT sensor_id, min(ts) AS since FROM telescope.responder_events WHERE dry_run = 0 AND sensor_id IN (${sensor:singlequote}) GROUP BY sensor_id) SELECT uniqExact(p.src_ip) FROM telescope.packets AS p INNER JOIN cur AS c ON p.sensor_id = c.sensor_id AND p.dst_ip = c.ip INNER JOIN live AS l ON p.sensor_id = l.sensor_id WHERE $__timeFilter(p.ts) AND p.ts >= l.since AND c.branch != 'passive' AND p.payload_len > 0"
+    }
+   ],
+   "id": 5,
+   "datasource": {
+    "type": "grafana-clickhouse-datasource",
+    "uid": "clickhouse-telescope"
+   }
+  },
+  {
+   "type": "stat",
+   "title": "Newest responder event loaded",
+   "description": "The logs arrive once per DURATION (1 h): the newest hour is not here yet",
+   "gridPos": {
+    "x": 20,
+    "y": 0,
+    "w": 4,
+    "h": 4
+   },
+   "fieldConfig": {
+    "defaults": {
+     "unit": "dateTimeFromNow",
+     "color": {
+      "mode": "fixed",
+      "fixedColor": "text"
+     }
+    },
+    "overrides": []
+   },
+   "options": {
+    "reduceOptions": {
+     "calcs": [
+      "lastNotNull"
+     ],
+     "fields": "",
+     "values": false
+    },
+    "colorMode": "none",
+    "graphMode": "none",
+    "textMode": "value",
+    "justifyMode": "auto"
+   },
+   "targets": [
+    {
+     "refId": "A",
+     "editorType": "sql",
+     "queryType": "table",
+     "format": 1,
+     "rawSql": "SELECT toUnixTimestamp64Milli(max(ts)) FROM telescope.responder_events WHERE sensor_id IN (${sensor:singlequote})"
+    }
+   ],
+   "id": 6,
+   "datasource": {
+    "type": "grafana-clickhouse-datasource",
+    "uid": "clickhouse-telescope"
+   }
+  },
+  {
+   "type": "table",
+   "title": "Branches since the go-live",
+   "description": "What arrived at each branch since the responder went live (and within the time range), per the current branch assignment. 'Bare ACK': a handshake completed (on passive addresses only stray ACKs). A payload segment is counted once however often it was resent: r-irregular never acknowledges data, so its senders resend it (Spoki: 2.5-3.2 copies); 'copies per segment' shows this.",
+   "gridPos": {
+    "x": 0,
+    "y": 4,
+    "w": 24,
+    "h": 6
+   },
+   "fieldConfig": {
+    "defaults": {
+     "custom": {
+      "align": "auto"
+     }
+    },
+    "overrides": [
+     {
+      "matcher": {
+       "id": "byName",
+       "options": "payload bytes"
+      },
+      "properties": [
+       {
+        "id": "unit",
+        "value": "decbytes"
+       }
+      ]
+     }
+    ]
+   },
+   "options": {
+    "showHeader": true,
+    "cellHeight": "sm"
+   },
+   "targets": [
+    {
+     "refId": "A",
+     "editorType": "sql",
+     "queryType": "table",
+     "format": 1,
+     "rawSql": "WITH cur AS (SELECT sensor_id, ip, branch FROM mgmt.ip_branches WHERE flag = '' AND sensor_id IN (${sensor:singlequote}) AND (sensor_id, valid_from) IN (SELECT sensor_id, max(valid_from) FROM mgmt.ip_branches GROUP BY sensor_id)), live AS (SELECT sensor_id, min(ts) AS since FROM telescope.responder_events WHERE dry_run = 0 AND sensor_id IN (${sensor:singlequote}) GROUP BY sensor_id), n AS (SELECT branch, count() AS addrs FROM cur GROUP BY branch) SELECT c.branch AS branch, any(n.addrs) AS addresses, uniqExact(p.src_ip) AS sources, countIf(bitAnd(p.flags, 18) = 2) AS SYNs, uniqExactIf(p.src_ip, bitAnd(p.flags, 23) = 16 AND p.payload_len = 0) AS \"sources sending a bare ACK\", uniqExactIf(p.src_ip, p.payload_len > 0) AS \"sources sending payload\", uniqExactIf((p.src_ip, p.src_port, p.dst_ip, p.dst_port, p.tcp_seq), p.payload_len > 0) AS \"payload segments\", countIf(p.payload_len > 0) AS \"payload packets\", round(countIf(p.payload_len > 0) / nullIf(uniqExactIf((p.src_ip, p.src_port, p.dst_ip, p.dst_port, p.tcp_seq), p.payload_len > 0), 0), 2) AS \"copies per segment\", round(uniqExactIf((p.src_ip, p.src_port, p.dst_ip, p.dst_port, p.tcp_seq), p.payload_len > 0) / any(n.addrs), 1) AS \"segments per address\", sumIf(p.payload_len, p.payload_len > 0) AS \"payload bytes\" FROM telescope.packets AS p INNER JOIN cur AS c ON p.sensor_id = c.sensor_id AND p.dst_ip = c.ip INNER JOIN live AS l ON p.sensor_id = l.sensor_id INNER JOIN n ON n.branch = c.branch WHERE $__timeFilter(p.ts) AND p.ts >= l.since GROUP BY c.branch ORDER BY c.branch"
+    }
+   ],
+   "id": 7,
+   "datasource": {
+    "type": "grafana-clickhouse-datasource",
+    "uid": "clickhouse-telescope"
+   }
+  },
+  {
+   "type": "timeseries",
+   "title": "Payload segments per address and hour, by branch",
+   "description": "Distinct payload segments (resends counted once) divided by the addresses of the branch, before and after the go-live: before it every branch was passive",
+   "gridPos": {
+    "x": 0,
+    "y": 10,
+    "w": 12,
+    "h": 8
+   },
+   "interval": "1h",
+   "fieldConfig": {
+    "defaults": {
+     "unit": "short",
+     "min": 0,
+     "custom": {
+      "lineWidth": 2,
+      "fillOpacity": 0,
+      "showPoints": "never",
+      "spanNulls": false
+     }
+    },
+    "overrides": [
+     {
+      "matcher": {
+       "id": "byName",
+       "options": "passive"
+      },
+      "properties": [
+       {
+        "id": "color",
+        "value": {
+         "mode": "fixed",
+         "fixedColor": "#3987e5"
+        }
+       }
+      ]
+     },
+     {
+      "matcher": {
+       "id": "byName",
+       "options": "r-irregular"
+      },
+      "properties": [
+       {
+        "id": "color",
+        "value": {
+         "mode": "fixed",
+         "fixedColor": "#d95926"
+        }
+       }
+      ]
+     },
+     {
+      "matcher": {
+       "id": "byName",
+       "options": "r-regular"
+      },
+      "properties": [
+       {
+        "id": "color",
+        "value": {
+         "mode": "fixed",
+         "fixedColor": "#199e70"
+        }
+       }
+      ]
+     }
+    ]
+   },
+   "options": {
+    "legend": {
+     "displayMode": "list",
+     "placement": "bottom",
+     "showLegend": true
+    },
+    "tooltip": {
+     "mode": "multi",
+     "sort": "desc"
+    }
+   },
+   "targets": [
+    {
+     "refId": "A",
+     "editorType": "sql",
+     "queryType": "timeseries",
+     "format": 0,
+     "rawSql": "WITH cur AS (SELECT sensor_id, ip, branch FROM mgmt.ip_branches WHERE flag = '' AND sensor_id IN (${sensor:singlequote}) AND (sensor_id, valid_from) IN (SELECT sensor_id, max(valid_from) FROM mgmt.ip_branches GROUP BY sensor_id)), n AS (SELECT branch, count() AS addrs FROM cur GROUP BY branch) SELECT $__timeInterval(p.ts) AS time, 3600 / $__interval_s * uniqExactIf((p.src_ip, p.src_port, p.dst_ip, p.dst_port, p.tcp_seq), c.branch = 'passive') / nullIf((SELECT addrs FROM n WHERE branch = 'passive'), 0) AS \"passive\", 3600 / $__interval_s * uniqExactIf((p.src_ip, p.src_port, p.dst_ip, p.dst_port, p.tcp_seq), c.branch = 'r-irregular') / nullIf((SELECT addrs FROM n WHERE branch = 'r-irregular'), 0) AS \"r-irregular\", 3600 / $__interval_s * uniqExactIf((p.src_ip, p.src_port, p.dst_ip, p.dst_port, p.tcp_seq), c.branch = 'r-regular') / nullIf((SELECT addrs FROM n WHERE branch = 'r-regular'), 0) AS \"r-regular\" FROM telescope.packets AS p INNER JOIN cur AS c ON p.sensor_id = c.sensor_id AND p.dst_ip = c.ip WHERE $__timeFilter(p.ts) AND p.payload_len > 0 GROUP BY time ORDER BY time WITH FILL STEP $__interval_s"
+    }
+   ],
+   "id": 8,
+   "datasource": {
+    "type": "grafana-clickhouse-datasource",
+    "uid": "clickhouse-telescope"
+   }
+  },
+  {
+   "type": "timeseries",
+   "title": "Replies sent per hour, by branch and kind",
+   "description": "From the responder's event logs (live only)",
+   "gridPos": {
+    "x": 12,
+    "y": 10,
+    "w": 12,
+    "h": 8
+   },
+   "interval": "1h",
+   "fieldConfig": {
+    "defaults": {
+     "unit": "short",
+     "min": 0,
+     "displayName": "${__field.labels.kind}",
+     "color": {
+      "mode": "palette-classic-by-name"
+     },
+     "custom": {
+      "lineWidth": 2,
+      "fillOpacity": 0,
+      "showPoints": "never",
+      "spanNulls": false
+     }
+    },
+    "overrides": []
+   },
+   "options": {
+    "legend": {
+     "displayMode": "list",
+     "placement": "bottom",
+     "showLegend": true
+    },
+    "tooltip": {
+     "mode": "multi",
+     "sort": "desc"
+    }
+   },
+   "targets": [
+    {
+     "refId": "A",
+     "editorType": "sql",
+     "queryType": "timeseries",
+     "format": 0,
+     "rawSql": "SELECT $__timeInterval(ts) AS time, concat(branch, ' ', action) AS kind, 3600 / $__interval_s * count() AS value FROM telescope.responder_events WHERE dry_run = 0 AND sensor_id IN (${sensor:singlequote}) AND $__timeFilter(ts) GROUP BY time, kind ORDER BY time"
+    }
+   ],
+   "id": 9,
+   "datasource": {
+    "type": "grafana-clickhouse-datasource",
+    "uid": "clickhouse-telescope"
+   }
+  },
+  {
+   "type": "table",
+   "title": "Top destination ports with payload since the go-live",
+   "description": "Distinct payload segments per branch (resends counted once)",
+   "gridPos": {
+    "x": 0,
+    "y": 18,
+    "w": 12,
+    "h": 9
+   },
+   "fieldConfig": {
+    "defaults": {
+     "custom": {
+      "align": "auto"
+     }
+    },
+    "overrides": []
+   },
+   "options": {
+    "showHeader": true,
+    "cellHeight": "sm"
+   },
+   "targets": [
+    {
+     "refId": "A",
+     "editorType": "sql",
+     "queryType": "table",
+     "format": 1,
+     "rawSql": "WITH cur AS (SELECT sensor_id, ip, branch FROM mgmt.ip_branches WHERE flag = '' AND sensor_id IN (${sensor:singlequote}) AND (sensor_id, valid_from) IN (SELECT sensor_id, max(valid_from) FROM mgmt.ip_branches GROUP BY sensor_id)), live AS (SELECT sensor_id, min(ts) AS since FROM telescope.responder_events WHERE dry_run = 0 AND sensor_id IN (${sensor:singlequote}) GROUP BY sensor_id) SELECT p.dst_port AS port, uniqExactIf((p.src_ip, p.src_port, p.dst_ip, p.dst_port, p.tcp_seq), c.branch = 'passive') AS \"passive\", uniqExactIf((p.src_ip, p.src_port, p.dst_ip, p.dst_port, p.tcp_seq), c.branch = 'r-irregular') AS \"r-irregular\", uniqExactIf((p.src_ip, p.src_port, p.dst_ip, p.dst_port, p.tcp_seq), c.branch = 'r-regular') AS \"r-regular\", uniqExact(p.src_ip) AS sources FROM telescope.packets AS p INNER JOIN cur AS c ON p.sensor_id = c.sensor_id AND p.dst_ip = c.ip INNER JOIN live AS l ON p.sensor_id = l.sensor_id WHERE $__timeFilter(p.ts) AND p.ts >= l.since AND p.payload_len > 0 GROUP BY port ORDER BY uniqExact((p.src_ip, p.src_port, p.dst_ip, p.dst_port, p.tcp_seq)) DESC LIMIT 20"
+    }
+   ],
+   "id": 10,
+   "datasource": {
+    "type": "grafana-clickhouse-datasource",
+    "uid": "clickhouse-telescope"
+   }
+  },
+  {
+   "type": "timeseries",
+   "title": "Reply latency",
+   "description": "From the packet that caused a reply to the reply leaving (SYN-ACKs and data ACKs); Spoki needs < 5 s",
+   "gridPos": {
+    "x": 12,
+    "y": 18,
+    "w": 12,
+    "h": 9
+   },
+   "interval": "1h",
+   "fieldConfig": {
+    "defaults": {
+     "unit": "µs",
+     "min": 0,
+     "custom": {
+      "lineWidth": 2,
+      "fillOpacity": 0,
+      "showPoints": "never",
+      "spanNulls": false
+     }
+    },
+    "overrides": []
+   },
+   "options": {
+    "legend": {
+     "displayMode": "list",
+     "placement": "bottom",
+     "showLegend": true
+    },
+    "tooltip": {
+     "mode": "multi",
+     "sort": "desc"
+    }
+   },
+   "targets": [
+    {
+     "refId": "A",
+     "editorType": "sql",
+     "queryType": "timeseries",
+     "format": 0,
+     "rawSql": "SELECT $__timeInterval(ts) AS time, quantileTDigestIf(0.5)(latency_us, action = 'synack') AS \"SYN-ACK p50\", quantileTDigestIf(0.99)(latency_us, action = 'synack') AS \"SYN-ACK p99\", quantileTDigestIf(0.99)(latency_us, action = 'ack') AS \"data ACK p99\" FROM telescope.responder_events WHERE dry_run = 0 AND sensor_id IN (${sensor:singlequote}) AND $__timeFilter(ts) AND action != 'rst' GROUP BY time ORDER BY time"
+    }
+   ],
+   "id": 11,
+   "datasource": {
+    "type": "grafana-clickhouse-datasource",
+    "uid": "clickhouse-telescope"
+   }
+  },
+  {
+   "type": "table",
+   "title": "Last responder logs",
+   "gridPos": {
+    "x": 0,
+    "y": 27,
+    "w": 24,
+    "h": 8
+   },
+   "fieldConfig": {
+    "defaults": {
+     "custom": {
+      "align": "auto",
+      "filterable": true
+     }
+    },
+    "overrides": [
+     {
+      "matcher": {
+       "id": "byName",
+       "options": "size"
+      },
+      "properties": [
+       {
+        "id": "unit",
+        "value": "bytes"
+       }
+      ]
+     }
+    ]
+   },
+   "options": {
+    "showHeader": true,
+    "cellHeight": "sm"
+   },
+   "targets": [
+    {
+     "refId": "A",
+     "editorType": "sql",
+     "queryType": "table",
+     "format": 1,
+     "rawSql": "SELECT ingested_at AS ingested, sensor_id AS sensor, file_name AS file, status, lines, inserted AS loaded, malformed, out_of_scope AS \"outside the darknet\", file_size AS size, message FROM telescope.responder_ingest_log WHERE sensor_id IN (${sensor:singlequote}) ORDER BY ingested_at DESC LIMIT 50"
+    }
+   ],
+   "id": 12,
+   "datasource": {
+    "type": "grafana-clickhouse-datasource",
+    "uid": "clickhouse-telescope"
+   }
+  }
+ ]
+}

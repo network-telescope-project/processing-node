@@ -182,6 +182,8 @@ for dir in "${INBOX_DIR}" "${ARCHIVE_DIR}" "${QUARANTINE_DIR}"; do
 done
 PENDING=$(find "${INBOX_DIR}" -name "*.pcap" 2>/dev/null | wc -l) || true
 [[ ${PENDING} -eq 0 ]] || warn "${PENDING} PCAP file(s) waiting to be processed"
+PENDING=$(find "${INBOX_DIR}" -name "responder_*.tsv" 2>/dev/null | wc -l) || true
+[[ ${PENDING} -eq 0 ]] || warn "${PENDING} responder log(s) waiting to be loaded"
 QUARANTINED=$(find "${QUARANTINE_DIR}" -type f ! -name "*.error.txt" 2>/dev/null | wc -l) || true
 [[ ${QUARANTINED} -eq 0 ]] || warn "${QUARANTINED} file(s) in quarantine (could not be read): ${QUARANTINE_DIR}"
 
