@@ -12,6 +12,7 @@ NT_GROUP="telescope"
 DATA_DIR="/var/lib/network-telescope/data/queue"
 ARCHIVE_DIR="/var/lib/network-telescope/data/archive"
 QUARANTINE_DIR="/var/lib/network-telescope/data/quarantine"
+TI_DIR="/var/lib/network-telescope/data/ti"
 CONF_DIR="/etc/network-telescope"
 VENV_DIR="${PROJECT_ROOT}/.venv"
 ENV_FILE="${PROJECT_ROOT}/.env"
@@ -177,8 +178,8 @@ if ! id "${NT_USER}" &>/dev/null; then
     ok "Created user '${NT_USER}'."
 fi
 
-mkdir -p "${DATA_DIR}" "${ARCHIVE_DIR}" "${QUARANTINE_DIR}" "${CONF_DIR}"
-chown -R "${NT_USER}:${NT_USER}" "${DATA_DIR}" "${ARCHIVE_DIR}" "${QUARANTINE_DIR}"
+mkdir -p "${DATA_DIR}" "${ARCHIVE_DIR}" "${QUARANTINE_DIR}" "${TI_DIR}" "${CONF_DIR}"
+chown -R "${NT_USER}:${NT_USER}" "${DATA_DIR}" "${ARCHIVE_DIR}" "${QUARANTINE_DIR}" "${TI_DIR}"
 
 # --Environment file---------------------------------------------------------
 if [[ ! -f "${ENV_FILE}" ]]; then

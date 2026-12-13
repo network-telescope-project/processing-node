@@ -29,6 +29,7 @@ from src.health.health_monitoring_manager import HealthMonitoringManager
 from src.health.ingest_watchdog import IngestWatchdog
 from src.db import ensure_schema, get_client
 from src.payloads.store import PayloadStore
+from src.ti.updater import TI_DIR, TI_ENABLED, TiUpdater, sync_catalog
 from src.responder.event_log import LOG_FILE as RESPONDER_LOG, EventLogError, EventLogStore, LogStats, read_chunks
 
 logging.basicConfig(
@@ -49,7 +50,7 @@ failed_files: list[str] = []
 
 
 def sensor_of(filepath: Path) -> str | None:
-    """The sensor a file in the inbox came from: the sub-directory it was delivered to. A file directly in the inbox
+    """The sensor a file in the inbox came from: the subdirectory it was delivered to. A file directly in the inbox
     is the single-node local setup's. None for anything deeper or oddly named."""
     try:
         parts = filepath.relative_to(PCAP_INBOX_DIR).parts
@@ -247,7 +248,7 @@ def scan_inbox(
             pass
 
     # Any .pcap not modified in the last READY_AGE_SECONDS: directly in the inbox (local setup) or in a sensor's
-    # sub-directory; anywhere deeper is found too, so that a mistyped delivery directory is reported, not ignored
+    # subdirectory; anywhere deeper is found too, so that a mistyped delivery directory is reported, not ignored
     now = time.time()
     for pcap in PCAP_INBOX_DIR.rglob("*.pcap"):
         if (now - pcap.stat().st_mtime) > READY_AGE_SECONDS:
@@ -325,6 +326,15 @@ def main() -> None:
     except Exception as e:
         logger.error(f"Could not set the payload retention (PAYLOAD_MAX_AGE_DAYS): {e}")
     health_mgr = HealthMonitoringManager(db, registry)
+    ti = TiUpdater(db) if TI_ENABLED else None
+    if ti is not None:
+        logger.info(f"TI lists are on ({TI_DIR})")
+        try:
+            sync_catalog(db)
+        except Exception as e:
+            logger.error(f"Could not store the TI catalog: {e}")
+    else:
+        logger.warning("TI_ENABLED is off: the TI lists are not downloaded")
 
     lifecycle.ensure_dirs(PCAP_INBOX_DIR)
     lifecycle.maintain_archive()
@@ -338,6 +348,12 @@ def main() -> None:
     schedule.every(5).minutes.do(sync_prometheus_targets, registry)
     schedule.every(5).minutes.do(alerts.heartbeat)
     schedule.every().hour.do(lifecycle.maintain_archive)
+    if ti is not None:
+        schedule.every().hour.do(ti.hourly)
+        try:
+            ti.hourly()
+        except Exception as e:
+            logger.exception(f"TI lists: {e}")
 
     # Graceful shutdown
     shutdown = {"requested": False}
