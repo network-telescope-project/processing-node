@@ -14,7 +14,7 @@ load_dotenv(dotenv_path=Path(__file__).parent.parent / ".env")
 from prometheus_client import start_http_server as _start_metrics_server
 from src.health import alerts
 from src.parser.pcap_parser import ParseStats, PcapParser, PcapParseError
-from src.enricher.metadata_enricher import MetadataEnricher
+from src.enricher.metadata.metadata_enricher import MetadataEnricher
 from src.lifecycle.data_lifecycle_manager import (
     HELD_FILES,
     DataLifecycleManager,
@@ -29,7 +29,7 @@ from src.health.health_monitoring_manager import HealthMonitoringManager
 from src.health.ingest_watchdog import IngestWatchdog
 from src.db import ensure_schema, get_client
 from src.payloads.store import PayloadStore
-from src.ti.updater import TI_DIR, TI_ENABLED, TiUpdater, sync_catalog
+from src.enricher.ti.updater import TI_DIR, TI_ENABLED, TiUpdater, sync_catalog
 from src.responder.event_log import LOG_FILE as RESPONDER_LOG, EventLogError, EventLogStore, LogStats, read_chunks
 
 logging.basicConfig(

@@ -1,8 +1,8 @@
 """The Threat Intelligence lists:
 
-    python -m src.ti status                             the lists in use captured addresses on them
-    python -m src.ti fetch                              download every list now and check captured addresses
-    python -m src.ti import-history DIR [--dry-run]     one-off: replay saved list snapshots
+    python -m src.enricher.ti status                         the lists in use captured addresses on them
+    python -m src.enricher.ti fetch                          download every list now and check captured addresses
+    python -m src.enricher.ti import-history DIR [--dry-run] one-off: replay saved list snapshots
 """
 from __future__ import annotations
 
@@ -14,12 +14,12 @@ from pathlib import Path
 
 from dotenv import load_dotenv
 
-load_dotenv(dotenv_path=Path(__file__).parent.parent.parent / ".env")
+load_dotenv(dotenv_path=Path(__file__).parents[3] / ".env")
 
 from src.db import ensure_schema, get_client
 from src.health import alerts
-from src.ti.history import HistoryError, HistoryImport
-from src.ti.updater import TI_DIR, TiBusy, TiUpdater, sync_catalog
+from src.enricher.ti.history import HistoryError, HistoryImport
+from src.enricher.ti.updater import TI_DIR, TiBusy, TiUpdater, sync_catalog
 
 MAX_LISTED = 20
 
@@ -75,12 +75,12 @@ def _import_history(db, updater: TiUpdater, args) -> int:
 
 
 def main(argv: list[str] | None = None) -> int:
-    p = argparse.ArgumentParser(prog="python -m src.ti", description=__doc__.split("\n\n")[0])
+    p = argparse.ArgumentParser(prog="python -m src.enricher.ti", description=__doc__.split("\n\n")[0])
     sub = p.add_subparsers(dest="cmd", required=True)
     sub.add_parser("status", help="the lists in use and our addresses on them").set_defaults(fn=_status)
     sub.add_parser("fetch", help="download every list now and check our addresses").set_defaults(fn=_fetch)
-    h = sub.add_parser("import-history", help="one-off: replay saved list snapshots (for the thesis)")
-    h.add_argument("dir", help="directory with YYYY-MM-DD_<list>.<ext>.gz snapshots and SHA256SUMS")
+    h = sub.add_parser("import-history", help="one-off: replay saved list snapshots")
+    h.add_argument("dir", help="directory with YYYY-MM-DD/<list>.txt.zst snapshots, SHA256SUMS in each day")
     h.add_argument("--dry-run", action="store_true", help="only show what would be written")
     h.set_defaults(fn=_import_history)
 

@@ -1,30 +1,29 @@
 """One-off import of saved list snapshots into telescope.ti_listings, useful in case of disabled TI enrichment from the
-start and enabling it after a while - needs downloaded TI lists (the ones in the lists catalog), gzip compressed (.gz)
-together with the lists' SHA-256 hashes in the SHA256SUMS.txt (in the archive dir).
+start and enabling it after a while.
+
+Needs the lists (the ones in the lists catalog) in the layout the service keeps with TI_RAW_KEEP_DAYS > 0:
+    <dir>/<YYYY-MM-DD>/<list>.txt.zst and a SHA256SUMS in each day's dir
 """
 from __future__ import annotations
 
-import email.utils
-import gzip
 import hashlib
 import itertools
 import logging
 import re
 from dataclasses import dataclass, field
-from datetime import datetime, timedelta, timezone
+from datetime import date, datetime, timezone
 from pathlib import Path
 
-from src.ti.catalog import ListIndex, Source, downloads, parse
-from src.ti.listings import ListingsStore, SourceState, Version, update
-from src.ti.updater import TiUpdater
+import zstandard
+
+from src.enricher.ti.catalog import ListIndex, Source, downloads, parse
+from src.enricher.ti.listings import ListingsStore, SourceState, Version, update
+from src.enricher.ti.updater import TiUpdater
 
 logger = logging.getLogger(__name__)
 
-# Snapshot names (YYYY-MM-DD_<name>.<ext>[.gz])
-NAMES = {"ipsum": "ipsum", "ciarmy": "cins", "blocklist_de": "blocklist_de"}
-SNAPSHOT = re.compile(r"^(\d{4}-\d{2}-\d{2})_([a-z_]+)\.[a-z]+(\.gz)?$")
-IPSUM_DATE = re.compile(r"^# Last update: (.+)$", re.M)
-FIREHOL_DATE = re.compile(r"^# Source File Date: (.+)$", re.M)
+# Kept copies: <YYYY-MM-DD>/<list>.txt.zst
+KEPT = re.compile(r"^([a-z0-9_]+)\.txt\.zst$")
 
 
 class HistoryError(Exception):
@@ -35,7 +34,7 @@ class HistoryError(Exception):
 class Snapshot:
     path: Path
     file: str
-    at: datetime            # the version's time, from its header
+    at: datetime
 
 
 @dataclass
@@ -49,28 +48,7 @@ class Result:
 
 
 def read(path: Path) -> str:
-    data = path.read_bytes()
-    if path.suffix == ".gz":
-        data = gzip.decompress(data)
-    return data.decode("utf-8", "replace")
-
-
-def version_time(text: str) -> datetime | None:
-    """The time the list was generated, from its header"""
-    head = text[:4096]
-    m = IPSUM_DATE.search(head)
-    if m:
-        try:
-            return email.utils.parsedate_to_datetime(m.group(1).strip()).astimezone(timezone.utc)
-        except (TypeError, ValueError):
-            return None
-    m = FIREHOL_DATE.search(head)
-    if m:
-        try:
-            return datetime.strptime(m.group(1).strip(), "%a %b %d %H:%M:%S UTC %Y").replace(tzinfo=timezone.utc)
-        except ValueError:
-            return None
-    return None
+    return zstandard.ZstdDecompressor().decompress(path.read_bytes()).decode("utf-8", "replace")
 
 
 def checksums(directory: Path) -> dict[str, str]:
@@ -86,43 +64,45 @@ def checksums(directory: Path) -> dict[str, str]:
 
 
 def find_snapshots(directory: Path, result: Result) -> None:
-    known = checksums(directory)
-    by_time: dict[tuple[str, datetime], Snapshot] = {}
-    for path in sorted(directory.iterdir()):
-        m = SNAPSHOT.match(path.name)
-        if not m or m.group(2) not in NAMES or not path.is_file():
-            continue
-        file = NAMES[m.group(2)]
-        if file not in downloads():
-            continue
-        expected = known.get(path.name)
-        if expected is None:
-            result.skipped.append(f"{path.name}: not in SHA256SUMS, imported unchecked")
-        elif hashlib.sha256(path.read_bytes()).hexdigest() != expected:
-            result.problems.append(f"{path.name}: its SHA-256 differs from SHA256SUMS")
-            continue
+    for day_dir in sorted(directory.iterdir()):
         try:
-            text = read(path)
-        except (OSError, EOFError, gzip.BadGzipFile) as e:
-            result.problems.append(f"{path.name}: cannot be read ({e})")
+            day = date.fromisoformat(day_dir.name)
+        except ValueError:
             continue
-        at = version_time(text)
-        named = datetime.fromisoformat(m.group(1)).replace(tzinfo=timezone.utc)
-        if at is None:
-            result.problems.append(f"{path.name}: no date in its header")
+        if not day_dir.is_dir():
             continue
-        if not named - timedelta(days=1) <= at <= named + timedelta(days=2):
-            result.problems.append(f"{path.name}: its header says {at:%Y-%m-%d %H:%M} UTC, far from its name")
-            continue
-        if not any(ListIndex(parse(s, text)).size for s in downloads()[file]):
-            result.problems.append(f"{path.name}: no address in it")
-            continue
-        if (file, at) in by_time:
-            result.skipped.append(f"{path.name}: the same version as {by_time[(file, at)].path.name}, skipped")
-            continue
-        by_time[(file, at)] = Snapshot(path, file, at)
-    for (file, _), snap in sorted(by_time.items(), key=lambda kv: kv[1].at):
-        result.files.setdefault(file, []).append(snap)
+        known = checksums(day_dir)
+        for path in sorted(day_dir.iterdir()):
+            m = KEPT.match(path.name)
+            if not m or not path.is_file():
+                continue
+            file, name = m.group(1), f"{day_dir.name}/{path.name}"
+            if file not in downloads():
+                result.skipped.append(f"{name}: not a list in use, skipped")
+                continue
+            expected = known.get(path.name)
+            if expected is None:
+                result.problems.append(f"{name}: not in its SHA256SUMS")
+                continue
+            if hashlib.sha256(path.read_bytes()).hexdigest() != expected:
+                result.problems.append(f"{name}: its SHA-256 differs from SHA256SUMS")
+                continue
+            at = datetime.fromtimestamp(int(path.stat().st_mtime), timezone.utc)
+            if at.date() != day:
+                result.problems.append(f"{name}: its time (mtime {at:%Y-%m-%d %H:%M} UTC) is not on {day}; "
+                                       "copied without keeping the times? (rsync -a, cp -a, scp -p)")
+                continue
+            try:
+                text = read(path)
+            except (OSError, zstandard.ZstdError) as e:
+                result.problems.append(f"{name}: cannot be read ({e})")
+                continue
+            if not any(ListIndex(parse(s, text)).size for s in downloads()[file]):
+                result.problems.append(f"{name}: no address in it")
+                continue
+            result.files.setdefault(file, []).append(Snapshot(path, file, at))
+    for snaps in result.files.values():
+        snaps.sort(key=lambda s: s.at)
 
 
 class HistoryImport:
@@ -136,8 +116,8 @@ class HistoryImport:
             raise HistoryError(f"{directory} is not a directory")
         result = Result()
         find_snapshots(directory, result)
-        if not result.files:
-            raise HistoryError(f"no snapshots of our lists in {directory}")
+        if not result.files and not result.problems:
+            raise HistoryError(f"no snapshots of our lists (YYYY-MM-DD/<list>.txt.zst) in {directory}")
         for file, snaps in result.files.items():
             in_use = self._updater.version_at(file)
             if in_use is not None and in_use > snaps[-1].at:
@@ -175,7 +155,7 @@ class HistoryImport:
             update([(states[sid], previous.get(sid), versions[sid]) for sid in states],
                    (ip for ip, _ in itertools.islice(first_seen, seen)))
             previous = versions
-            logger.info(f"TI history {file}: {snap.path.name} ({snap.at:%Y-%m-%d %H:%M} UTC), {seen} addresses checked")
+            logger.info(f"TI history {file}: {snap.path.parent.name}/{snap.path.name} ({snap.at:%Y-%m-%d %H:%M} UTC), {seen} addresses checked")
         update([(states[sid], previous[sid], None) for sid in states], (ip for ip, _ in first_seen))
         for sid, state in states.items():
             result.states[sid] = state

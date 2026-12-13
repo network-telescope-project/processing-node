@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import fcntl
+import hashlib
 import logging
 import os
 import shutil
@@ -12,9 +13,9 @@ import requests
 import zstandard
 
 from src.health import alerts
-from src.ti import catalog
-from src.ti.catalog import ListIndex, Source, ack_scanners_text, catalog_rows, downloads, parse
-from src.ti.listings import ListingsStore, SourceState, Version, update
+from src.enricher.ti import catalog
+from src.enricher.ti.catalog import ListIndex, Source, ack_scanners_text, catalog_rows, downloads, parse
+from src.enricher.ti.listings import ListingsStore, SourceState, Version, update
 
 logger = logging.getLogger(__name__)
 
@@ -54,7 +55,7 @@ def sync_catalog(db) -> None:
             "source_id", "catalog_version", "enabled", "name", "source_class", "category", "fp_risk", "url", "added_at"])
         logger.info(f"TI catalog version {catalog.CATALOG_VERSION} stored ({len(rows)} lists)")
     elif [tuple(r) for r in stored] != rows:
-        conditions.update(("catalog",), "TI CATALOG: src/ti/catalog.py differs from telescope.ti_sources under the same "
+        conditions.update(("catalog",), "TI CATALOG: src/enricher/ti/catalog.py differs from telescope.ti_sources under the same "
                           f"CATALOG_VERSION {catalog.CATALOG_VERSION}. Raise CATALOG_VERSION; the stored catalog was kept.",
                           level=logging.ERROR)
         return
@@ -112,7 +113,16 @@ class TiUpdater:
             return
         day_dir = self._dir / "history" / f"{at:%Y-%m-%d}"
         day_dir.mkdir(parents=True, exist_ok=True)
-        (day_dir / f"{file}.txt.zst").write_bytes(zstandard.ZstdCompressor(level=10).compress(text.encode("utf-8")))
+        name = f"{file}.txt.zst"
+        data = zstandard.ZstdCompressor(level=10).compress(text.encode("utf-8"))
+        path = day_dir / name
+        path.write_bytes(data)
+        stamp = at.timestamp()
+        os.utime(path, (stamp, stamp))
+        sums = day_dir / "SHA256SUMS"
+        lines = [line for line in (sums.read_text().splitlines() if sums.exists() else []) if line.split()[-1:] != [name]]
+        lines.append(f"{hashlib.sha256(data).hexdigest()}  {name}")
+        sums.write_text("".join(f"{line}\n" for line in sorted(lines, key=lambda line: line.split()[-1])))
 
     def prune_history(self, today: date) -> None:
         history = self._dir / "history"
