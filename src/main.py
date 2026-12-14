@@ -28,6 +28,7 @@ from src.registry.sensor_registry import LOCAL_SENSOR_ID, SENSOR_ID, RegistryErr
 from src.health.health_monitoring_manager import HealthMonitoringManager
 from src.health.ingest_watchdog import IngestWatchdog
 from src.db import ensure_schema, get_client
+from src.payloads.messages import MessageBuilder
 from src.payloads.store import PayloadStore
 from src.enricher.ti.updater import TI_DIR, TI_ENABLED, TiUpdater, sync_catalog
 from src.responder.event_log import LOG_FILE as RESPONDER_LOG, EventLogError, EventLogStore, LogStats, read_chunks
@@ -325,6 +326,7 @@ def main() -> None:
         payload_store.apply_retention()
     except Exception as e:
         logger.error(f"Could not set the payload retention (PAYLOAD_MAX_AGE_DAYS): {e}")
+    messages = MessageBuilder(db, registry) if payload_store.enabled else None
     health_mgr = HealthMonitoringManager(db, registry)
     ti = TiUpdater(db) if TI_ENABLED else None
     if ti is not None:
@@ -348,6 +350,8 @@ def main() -> None:
     schedule.every(5).minutes.do(sync_prometheus_targets, registry)
     schedule.every(5).minutes.do(alerts.heartbeat)
     schedule.every().hour.do(lifecycle.maintain_archive)
+    if messages is not None:
+        schedule.every().hour.do(messages.hourly)
     if ti is not None:
         schedule.every().hour.do(ti.hourly)
         try:

@@ -23,7 +23,10 @@ COLUMN_TYPES = [
 BLOB_COLUMNS = ["sha256", "length", "content", "last_seen"]
 BLOB_COLUMN_TYPES = ["FixedString(32)", "UInt16", "String", "DateTime64(6, 'UTC')"]
 
-RETENTION = {"payloads": "ts", "payload_blobs": "last_seen"}
+RETENTION = {
+    "payloads": "ts", "payload_blobs": "last_seen", "payload_messages": "ts", "payload_features": "last_seen",
+    "payload_message_log": "built_at",
+}
 
 
 class PayloadStore:
