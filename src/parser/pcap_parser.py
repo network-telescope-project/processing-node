@@ -54,6 +54,25 @@ class Packet(NamedTuple):
     payload_len: int
 
 
+class Payload(NamedTuple):
+    """The TCP data of a packet with payload_len > 0 (telescope.payloads)"""
+    ts: datetime
+    src_ip: int
+    src_port: int
+    dst_ip: int
+    dst_port: int
+    tcp_flags: int
+    tcp_seq: int
+    tcp_ack: int
+    content: bytes
+
+
+class Chunk(NamedTuple):
+    """Rows of a part of a file: every packet, and the data of those that carry some"""
+    packets: list[Packet]
+    payloads: list[Payload]
+
+
 @dataclass
 class ParseStats:
     frames: int = 0
@@ -194,12 +213,12 @@ def _open_reader(fh):
 
 
 class PcapParser:
-    """Streams a .pcap / .pcapng file into rows for telescope.packets: IPv4 TCP packets to the darknet."""
+    """Streams a .pcap / .pcapng file into rows for telescope.packets and telescope.payloads"""
 
-    def parse_chunks(self, filepath: Path, stats: ParseStats, chunk_size: int, darknet: Darknet) -> Iterator[list[Packet]]:
-        """Yield lists of at most chunk_size rows, of the packets addressed to the darknet (an empty one keeps all).
-        Raises PcapParseError if the file cannot be read to its end."""
-        chunk: list[Packet] = []
+    def parse_chunks(self, filepath: Path, stats: ParseStats, chunk_size: int, darknet: Darknet) -> Iterator[Chunk]:
+        """Yield chunks of at most chunk_size packets addressed to the darknet (an empty one keeps all), with the
+        payloads of those packets. Raises PcapParseError if the file cannot be read to its end."""
+        chunk = Chunk([], [])
         try:
             with filepath.open("rb") as fh:
                 reader = _open_reader(fh)
@@ -209,13 +228,19 @@ class PcapParser:
                 try:
                     for ts, buf in reader:
                         stats.frames += 1
-                        packet = self._parse_frame(ts, buf, dlt, stats, darknet)
-                        if packet is None:
+                        parsed = self._parse_frame(ts, buf, dlt, stats, darknet)
+                        if parsed is None:
                             continue
-                        chunk.append(packet)
-                        if len(chunk) >= chunk_size:
+                        packet, data = parsed
+                        chunk.packets.append(packet)
+                        if data:
+                            chunk.payloads.append(Payload(
+                                packet.ts, packet.src_ip, packet.src_port, packet.dst_ip, packet.dst_port,
+                                packet.flags, packet.tcp_seq, packet.tcp_ack, data,
+                            ))
+                        if len(chunk.packets) >= chunk_size:
                             yield chunk
-                            chunk = []
+                            chunk = Chunk([], [])
                 except dpkt.NeedData:
                     stats.malformed += 1    # the file ends inside a record header (like a cut-off last frame)
         except PcapParseError:
@@ -224,10 +249,10 @@ class PcapParser:
             raise PcapParseError(f"Error reading {filepath.name}: {e}") from e
         if getattr(reader, "truncated", False):
             stats.malformed += 1        # cut off inside the last block
-        if chunk:
+        if chunk.packets:
             yield chunk
 
-    def _parse_frame(self, ts: float, buf: bytes, dlt: int, stats: ParseStats, darknet: Darknet) -> Packet | None:
+    def _parse_frame(self, ts: float, buf: bytes, dlt: int, stats: ParseStats, darknet: Darknet) -> tuple[Packet, bytes] | None:
         try:
             l3 = _network_layer(buf, dlt)
             if l3 is None or isinstance(l3, dpkt.ip6.IP6):
@@ -260,7 +285,8 @@ class PcapParser:
             stats.ts_min = when
         if stats.ts_max is None or when > stats.ts_max:
             stats.ts_max = when
+        data = bytes(tcp.data)
         return Packet(
             when, int.from_bytes(l3.src, "big"), dst_ip, tcp.sport, tcp.dport, l3.ttl, l3.len, l3.id, int(bool(l3.df)),
-            tcp.flags & 0xFF, tcp.win, tcp.seq, tcp.ack, options, mss, wscale, len(tcp.data),
-        )
+            tcp.flags & 0xFF, tcp.win, tcp.seq, tcp.ack, options, mss, wscale, len(data),
+        ), data

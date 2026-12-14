@@ -14,7 +14,7 @@ load_dotenv(dotenv_path=Path(__file__).parent.parent / ".env")
 from prometheus_client import start_http_server as _start_metrics_server
 from src.health import alerts
 from src.parser.pcap_parser import ParseStats, PcapParser, PcapParseError
-from src.enricher.metadata_enricher import MetadataEnricher
+from src.enricher.metadata.metadata_enricher import MetadataEnricher
 from src.lifecycle.data_lifecycle_manager import (
     HELD_FILES,
     DataLifecycleManager,
@@ -28,6 +28,9 @@ from src.registry.sensor_registry import LOCAL_SENSOR_ID, SENSOR_ID, RegistryErr
 from src.health.health_monitoring_manager import HealthMonitoringManager
 from src.health.ingest_watchdog import IngestWatchdog
 from src.db import ensure_schema, get_client
+from src.payloads.messages import MessageBuilder
+from src.payloads.store import PayloadStore
+from src.enricher.ti.updater import TI_DIR, TI_ENABLED, TiUpdater, sync_catalog
 from src.responder.event_log import LOG_FILE as RESPONDER_LOG, EventLogError, EventLogStore, LogStats, read_chunks
 
 logging.basicConfig(
@@ -48,7 +51,7 @@ failed_files: list[str] = []
 
 
 def sensor_of(filepath: Path) -> str | None:
-    """The sensor a file in the inbox came from: the sub-directory it was delivered to. A file directly in the inbox
+    """The sensor a file in the inbox came from: the subdirectory it was delivered to. A file directly in the inbox
     is the single-node local setup's. None for anything deeper or oddly named."""
     try:
         parts = filepath.relative_to(PCAP_INBOX_DIR).parts
@@ -75,6 +78,7 @@ def process_pcap_file(
     enricher: MetadataEnricher,
     lifecycle: DataLifecycleManager,
     registry: SensorRegistry,
+    payload_store: PayloadStore,
 ) -> bool:
     """Ingest one file of a sensor. Returns True if the file was held in the inbox (sensor not ready)."""
     try:
@@ -98,15 +102,19 @@ def process_pcap_file(
             return False
 
         lifecycle.remove_partial_rows(sensor_id, filepath.name)
+        payload_store.remove_partial_rows(sensor_id, filepath.name)
         stats = ParseStats()
-        inserted = 0
+        inserted = payloads = 0
         try:
             for chunk in parser.parse_chunks(filepath, stats, INSERT_BATCH_SIZE, darknet):
-                new_sources = lifecycle.unknown_sources({p.src_ip for p in chunk})
+                new_sources = lifecycle.unknown_sources({p.src_ip for p in chunk.packets})
                 lifecycle.save_sources(enricher.enrich_sources(new_sources))
-                inserted += lifecycle.save_batch(chunk, sensor_id, filepath.name)
+                payloads += payload_store.save(chunk.payloads, sensor_id, filepath.name)
+                inserted += lifecycle.save_batch(chunk.packets, sensor_id, filepath.name)
         except PcapParseError as e:
-            lifecycle.remove_partial_rows(sensor_id, filepath.name)    # chunks of the unreadable file that were already stored
+            # chunks of the unreadable file that were already stored
+            lifecycle.remove_partial_rows(sensor_id, filepath.name)
+            payload_store.remove_partial_rows(sensor_id, filepath.name)
             lifecycle.quarantine_pcap(filepath, sensor_id, str(e), sha256)
             return False
 
@@ -121,7 +129,7 @@ def process_pcap_file(
         check_volume(filepath, sensor_id, stats, inserted, lifecycle)
         lifecycle.archive_pcap(filepath, sensor_id)
         logger.info(
-            f"Done: {sensor_id}/{filepath.name} - {inserted} packets ingested "
+            f"Done: {sensor_id}/{filepath.name} - {inserted} packets ingested, {payloads} with their payload "
             f"({stats.frames} frames, {stats.non_ip} not IPv4, {stats.non_tcp} not TCP, "
             f"{stats.out_of_scope} outside the darknet, {stats.malformed} malformed)."
         )
@@ -223,6 +231,7 @@ def scan_inbox(
     lifecycle: DataLifecycleManager,
     registry: SensorRegistry,
     responder_store: EventLogStore,
+    payload_store: PayloadStore,
 ) -> None:
     candidates: set[Path] = set()
 
@@ -240,7 +249,7 @@ def scan_inbox(
             pass
 
     # Any .pcap not modified in the last READY_AGE_SECONDS: directly in the inbox (local setup) or in a sensor's
-    # sub-directory; anywhere deeper is found too, so that a mistyped delivery directory is reported, not ignored
+    # subdirectory; anywhere deeper is found too, so that a mistyped delivery directory is reported, not ignored
     now = time.time()
     for pcap in PCAP_INBOX_DIR.rglob("*.pcap"):
         if (now - pcap.stat().st_mtime) > READY_AGE_SECONDS:
@@ -268,7 +277,7 @@ def scan_inbox(
             lifecycle.report_held(str(filepath.parent), f"{filepath} is neither directly in the inbox nor in a sensor sub-directory")
             held += 1
             continue
-        held += process_pcap_file(filepath, sensor_id, parser, enricher, lifecycle, registry)
+        held += process_pcap_file(filepath, sensor_id, parser, enricher, lifecycle, registry, payload_store)
     HELD_FILES.set(held)
     conditions.update(
         ("ingest",),
@@ -307,7 +316,27 @@ def main() -> None:
     enricher = MetadataEnricher()
     lifecycle = DataLifecycleManager(db)
     responder_store = EventLogStore(db)
+    payload_store = PayloadStore(db)
+    if payload_store.enabled:
+        kept = f"{payload_store.max_age_days} days" if payload_store.max_age_days > 0 else "without a time limit"
+        logger.info(f"Payload storage is on, payloads are kept {kept}")
+    else:
+        logger.warning("PAYLOAD_STORE is off: packet payloads are not stored, only their length")
+    try:
+        payload_store.apply_retention()
+    except Exception as e:
+        logger.error(f"Could not set the payload retention (PAYLOAD_MAX_AGE_DAYS): {e}")
+    messages = MessageBuilder(db, registry) if payload_store.enabled else None
     health_mgr = HealthMonitoringManager(db, registry)
+    ti = TiUpdater(db) if TI_ENABLED else None
+    if ti is not None:
+        logger.info(f"TI lists are on ({TI_DIR})")
+        try:
+            sync_catalog(db)
+        except Exception as e:
+            logger.error(f"Could not store the TI catalog: {e}")
+    else:
+        logger.warning("TI_ENABLED is off: the TI lists are not downloaded")
 
     lifecycle.ensure_dirs(PCAP_INBOX_DIR)
     lifecycle.maintain_archive()
@@ -321,6 +350,14 @@ def main() -> None:
     schedule.every(5).minutes.do(sync_prometheus_targets, registry)
     schedule.every(5).minutes.do(alerts.heartbeat)
     schedule.every().hour.do(lifecycle.maintain_archive)
+    if messages is not None:
+        schedule.every().hour.do(messages.hourly)
+    if ti is not None:
+        schedule.every().hour.do(ti.hourly)
+        try:
+            ti.hourly()
+        except Exception as e:
+            logger.exception(f"TI lists: {e}")
 
     # Graceful shutdown
     shutdown = {"requested": False}
@@ -335,7 +372,7 @@ def main() -> None:
 
     while not shutdown["requested"]:
         try:
-            scan_inbox(parser, enricher, lifecycle, registry, responder_store)
+            scan_inbox(parser, enricher, lifecycle, registry, responder_store, payload_store)
         except Exception as e:
             logger.exception(f"Unexpected error in main loop: {e}")
         run_jobs()
