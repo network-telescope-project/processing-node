@@ -16,6 +16,7 @@ from src.enricher.ti.labels.rules import (
     LABELS, RULESET_VERSION, STRENGTH, TWO_PHASE_WINDOW_S, decide_label, novelty, reasons,
 )
 from src.health.ingest_watchdog import INGEST_STALE_SECONDS
+from src.payloads.features import EXTRACTOR_VERSION
 from src.payloads.messages import WAIT
 from src.payloads.store import PAYLOAD_STORE
 
@@ -110,7 +111,21 @@ class LabelGenerator:
                     result.notes.append(f"{sensor}: no responder log since {last_ingest:%Y-%m-%d %H:%M} UTC, not waiting for it")
                 else:
                     result.waiting.append(f"{sensor}: responder logs reach {newest:%Y-%m-%d %H:%M} UTC, need {need:%Y-%m-%d %H:%M} UTC")
+
+        old = self._old_features(ws, we)
+        if old:
+            first = date.fromisoformat(old[0]) - timedelta(days=1)
+            result.waiting.append(f"messages of {', '.join(old)} have no templates of extractor version {EXTRACTOR_VERSION} "
+                                  f"yet: run python -m src.payloads messages --from {first} --to {old[-1]}")
         return result
+
+    def _old_features(self, ws: datetime, we: datetime) -> list[str]:
+        p = {"ws": f"{ws:%Y-%m-%d %H:%M:%S}", "we": f"{we:%Y-%m-%d %H:%M:%S}", "v": EXTRACTOR_VERSION}
+        window_sql = ("ts >= toDateTime64({ws:String}, 6, 'UTC') AND ts < toDateTime64({we:String}, 6, 'UTC')")
+        return [d for (d,) in self._db.query(
+            f"SELECT toString(toDate(ts)) AS d FROM payload_messages WHERE {window_sql} AND sha256 NOT IN "
+            f"(SELECT sha256 FROM payload_features WHERE extractor_version = {{v:UInt16}} AND sha256 IN "
+            f"(SELECT sha256 FROM payload_messages WHERE {window_sql})) GROUP BY d ORDER BY d", parameters=p).result_rows]
 
     def _messages_behind(self, sensor: str, files: list[tuple], ws: datetime, we: datetime) -> list[str]:
         """Files with packets in the window whose messages were not built since they or a neighbor were ingested"""

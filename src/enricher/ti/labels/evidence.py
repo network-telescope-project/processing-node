@@ -8,6 +8,7 @@ from ipaddress import IPv4Address
 from src.enricher.ti.labels.rules import (
     ANSWER_WINDOW_S, HANDSHAKE_WINDOW_S, IOT_PORTS, MIN_TOOL_PACKETS, MIN_TOOL_SHARE, TWO_PHASE_WINDOW_S, WINDOW_DAYS,
 )
+from src.payloads.features import EXTRACTOR_VERSION
 
 SYN = "bitAnd(flags, 18) = 2"
 IRREGULAR = "(ip_id = 54321 OR ttl > 200 OR tcp_options = '')"
@@ -92,7 +93,7 @@ class EvidenceQueries:
 
     def collect(self, day: date) -> DayData:
         ws, we = window(day)
-        p = {"ws": f"{ws:%Y-%m-%d %H:%M:%S}", "we": f"{we:%Y-%m-%d %H:%M:%S}", "ds": f"{day:%Y-%m-%d} 00:00:00"}
+        p = {"ws": f"{ws:%Y-%m-%d %H:%M:%S}", "we": f"{we:%Y-%m-%d %H:%M:%S}", "ds": f"{day:%Y-%m-%d} 00:00:00", "xv": EXTRACTOR_VERSION}
         sources = self._sources(p)
         evidence: list[Evidence] = []
         if sources:
@@ -256,7 +257,7 @@ class EvidenceQueries:
                        groupUniqArrayArray(f.iocs)
                 FROM payload_messages AS m
                 INNER JOIN (SELECT sha256, protocol, iocs FROM payload_features FINAL
-                            WHERE extractor_version = (SELECT max(extractor_version) FROM payload_features)
+                            WHERE extractor_version = {{xv:UInt16}}
                               AND sha256 IN (SELECT sha256 FROM payload_messages
                                              WHERE ts >= {WS} AND ts < {WE} AND src_ip IN {ACTIVE})) AS f
                       ON m.sha256 = f.sha256
