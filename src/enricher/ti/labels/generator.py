@@ -1,11 +1,15 @@
 """Evidence and labels of one day: checks the day's data is complete, computes and replaces the day's rows"""
 from __future__ import annotations
 
+import ipaddress
 import logging
 from collections import Counter
 from dataclasses import dataclass, field
 from datetime import date, datetime, timedelta, timezone
 
+import maxminddb
+
+from src.enricher.metadata.metadata_enricher import ASN_DB
 from src.enricher.ti.catalog import BY_ID
 from src.enricher.ti.labels.evidence import DayData, Evidence, EvidenceQueries, window
 from src.enricher.ti.labels.rules import (
@@ -23,7 +27,7 @@ EVIDENCE_COLUMNS = ["day", "src_ip", "evidence_id", "ruleset_version", "strength
 INDICATOR_COLUMNS = ["as_of_day", "ip", "ruleset_version", "label", "label_rank", "confidence", "family", "reasons",
                      "conflict", "new_strict", "new_loose", "threat_lists", "allowlists", "first_seen", "last_seen",
                      "packets", "syns", "messages", "dst_addrs", "dst_ports", "active_days", "branches", "top_ports",
-                     "asn", "asn_name", "country", "computed_at"]
+                     "asn", "asn_name", "prefix", "country", "computed_at"]
 
 
 def _utc(t: datetime | None) -> datetime | None:
@@ -133,7 +137,9 @@ class LabelGenerator:
                 by_ip.setdefault(e.ip, set()).add(e.evidence_id)
 
         indicators = []
+        reader = asn_reader()
         for ip, s in sorted(data.sources.items()):
+            asn, asn_name, prefix = network(reader, ip, s.asn, s.asn_name)
             ev = by_ip.get(ip, set())
             label, confidence, family, conflict = decide_label(ev)
             listings = data.listings.get(ip, [])
@@ -144,7 +150,9 @@ class LabelGenerator:
             indicators.append([day, ip, self._version, label, LABELS.index(label), confidence, family, reasons(ev),
                                conflict, new_strict, new_loose, sorted(threat), sorted(allow), s.first_seen,
                                s.last_seen, s.packets, s.syns, s.messages, s.dst_addrs, s.dst_ports, s.active_days,
-                               s.branches, s.top_ports, s.asn, s.asn_name, s.country, computed_at])
+                               s.branches, s.top_ports, asn, asn_name, prefix, s.country, computed_at])
+        if reader is not None:
+            reader.close()
 
         rows = [[day, e.ip, e.evidence_id, self._version, STRENGTH[e.evidence_id], e.count, e.total, e.value,
                  e.first_ts, e.last_ts, computed_at]
@@ -195,3 +203,20 @@ class LabelGenerator:
 
 def data_end(day: date) -> datetime:
     return window(day)[1]
+
+
+def asn_reader():
+    if not ASN_DB.exists():
+        return None
+    return maxminddb.open_database(str(ASN_DB))
+
+
+def network(reader, ip, asn: int, asn_name: str) -> tuple[int, str, str]:
+    """(asn, asn_name, prefix) from one GeoLite2-ASN record, so they match (without it the ASN of source_enrichment)"""
+    if reader is None:
+        return asn, asn_name, ""
+    record, prefix_len = reader.get_with_prefix_len(str(ip))
+    if not record:
+        return asn, asn_name, ""
+    prefix = str(ipaddress.ip_network(f"{ip}/{prefix_len}", strict=False))
+    return record.get("autonomous_system_number", 0), record.get("autonomous_system_organization", ""), prefix

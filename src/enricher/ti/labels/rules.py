@@ -24,6 +24,12 @@ STRENGTH = {
     "protocol": "context", "allowlisted": "context", "ti_listed": "context",
 }
 RECON_EVIDENCE = {"zmap_ipid", "masscan_ipid", "nmap_seq", "irregular_syn", "constant_seq", "stateless", "handshake"}
+LABEL_EVIDENCE = {
+    "malware_distribution": {"downloader"},
+    "botnet_propagation": {"mirai_seq"},
+    "service_probing": {"data_after_handshake", "protocol"},
+    "recon": RECON_EVIDENCE,
+}
 
 
 def decide_label(ev: set[str]) -> tuple[str, str, str, int]:
@@ -31,15 +37,15 @@ def decide_label(ev: set[str]) -> tuple[str, str, str, int]:
     intent = bool(ev & {"downloader", "mirai_seq"})
     conflict = int(intent and "allowlisted" in ev)
     family = "mirai" if "mirai_seq" in ev else ""
-    if "downloader" in ev:
+    if ev & LABEL_EVIDENCE["malware_distribution"]:
         return "malware_distribution", "high", family, conflict
-    if "mirai_seq" in ev:
+    if ev & LABEL_EVIDENCE["botnet_propagation"]:
         return "botnet_propagation", "high", family, conflict
     if "allowlisted" in ev:
         return "benign_scanner", "high", family, conflict
-    if ev & {"data_after_handshake", "protocol"}:
+    if ev & LABEL_EVIDENCE["service_probing"]:
         return "service_probing", "low", family, conflict
-    if ev & RECON_EVIDENCE:
+    if ev & LABEL_EVIDENCE["recon"]:
         return "recon", "low", family, conflict
     return "insufficient_evidence", "", family, conflict
 
