@@ -5,7 +5,7 @@ from dataclasses import dataclass
 from datetime import datetime, timezone
 from typing import Iterable
 
-from src.enricher.ti.catalog import ListIndex
+from src.enricher.ti.lists.catalog import ListIndex
 
 logger = logging.getLogger(__name__)
 

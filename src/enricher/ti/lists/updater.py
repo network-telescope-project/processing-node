@@ -13,9 +13,9 @@ import requests
 import zstandard
 
 from src.health import alerts
-from src.enricher.ti import catalog
-from src.enricher.ti.catalog import ListIndex, Source, ack_scanners_text, catalog_rows, downloads, parse
-from src.enricher.ti.listings import ListingsStore, SourceState, Version, update
+from src.enricher.ti.lists import catalog
+from src.enricher.ti.lists.catalog import ListIndex, Source, ack_scanners_text, catalog_rows, downloads, parse
+from src.enricher.ti.lists.listings import ListingsStore, SourceState, Version, update
 
 logger = logging.getLogger(__name__)
 
@@ -55,7 +55,7 @@ def sync_catalog(db) -> None:
             "source_id", "catalog_version", "enabled", "name", "source_class", "category", "fp_risk", "url", "added_at"])
         logger.info(f"TI catalog version {catalog.CATALOG_VERSION} stored ({len(rows)} lists)")
     elif [tuple(r) for r in stored] != rows:
-        conditions.update(("catalog",), "TI CATALOG: src/enricher/ti/catalog.py differs from telescope.ti_sources under the same "
+        conditions.update(("catalog",), "TI CATALOG: src/enricher/ti/lists/catalog.py differs from telescope.ti_sources under the same "
                           f"CATALOG_VERSION {catalog.CATALOG_VERSION}. Raise CATALOG_VERSION; the stored catalog was kept.",
                           level=logging.ERROR)
         return

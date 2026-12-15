@@ -16,9 +16,9 @@ from pathlib import Path
 
 import zstandard
 
-from src.enricher.ti.catalog import ListIndex, Source, downloads, parse
-from src.enricher.ti.listings import ListingsStore, SourceState, Version, update
-from src.enricher.ti.updater import TiUpdater
+from src.enricher.ti.lists.catalog import ListIndex, Source, downloads, parse
+from src.enricher.ti.lists.listings import ListingsStore, SourceState, Version, update
+from src.enricher.ti.lists.updater import TiUpdater
 
 logger = logging.getLogger(__name__)
 

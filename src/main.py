@@ -30,7 +30,7 @@ from src.health.ingest_watchdog import IngestWatchdog
 from src.db import ensure_schema, get_client
 from src.payloads.messages import MessageBuilder
 from src.payloads.store import PayloadStore
-from src.enricher.ti.updater import TI_DIR, TI_ENABLED, TiUpdater, sync_catalog
+from src.enricher.ti.lists.updater import TI_DIR, TI_ENABLED, TiUpdater, sync_catalog
 from src.responder.event_log import LOG_FILE as RESPONDER_LOG, EventLogError, EventLogStore, LogStats, read_chunks
 
 logging.basicConfig(

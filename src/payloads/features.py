@@ -8,10 +8,12 @@ from urllib.parse import unquote_to_bytes
 
 from src.payloads import ja4 as tls
 
-EXTRACTOR_VERSION = 1
+EXTRACTOR_VERSION = 2
 PREVIEW_BYTES = 128
 TEMPLATE_MAX_CHARS = 2048
-OTHER_HEX_BYTES = 64
+OTHER_BYTES = 64
+OTHER_TEXT_MIN = 4
+OTHER_TEXT_REACH = 512
 MAX_IOCS = 10
 DOWNLOADER_REACH = 400
 TEXT_BYTES = 8192
@@ -128,6 +130,9 @@ _HEX_RE = re.compile(r"(?i)\b(?:0x)?[0-9a-f]{8,}\b")
 _B64_RE = re.compile(r"(?<![A-Za-z0-9+/])[A-Za-z0-9+/]{16,}={0,2}(?![A-Za-z0-9+/=])")
 _NUM_RE = re.compile(r"\d{3,}")
 _WORD_RE = re.compile(r"\b[A-Za-z0-9]{12,}\b")
+_UUID_RE = re.compile(r"(?i)(?<![0-9a-f-])[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}(?![0-9a-f-])")
+_PORT_AFTER_ADDRESS_RE = re.compile(r"(<SELF>|<IP>)_\d+")
+MARKER_RE = re.compile(r"<[A-Z0-9]+(?::\d+)?>")
 _VOWELS = set("aeiouyAEIOUY")
 
 
@@ -160,12 +165,14 @@ def _random_word(m: re.Match) -> str:
 
 
 def mask(text: str, own) -> str:
-    """The variable parts as markers: our addresses <SELF>, hosts <HOST>, IPs <IP>, hex <HEX>, base64 <B64>,
-    numbers <NUM>, random-looking words <RND>"""
+    """The variable parts as markers: our addresses <SELF>, hosts <HOST>, IPs <IP>, UUIDs <UUID>, hex <HEX>,
+    base64 <B64>, numbers <NUM>, random-looking words <RND>"""
     text = text.replace("${IFS}", " ").replace("$IFS", " ")
     text = URL_RE.sub(lambda m: _url(m, own), text)
     text = _DOWNLOADER_ARGS_RE.sub(lambda m: _HOST_ARG_RE.sub("<HOST>", m.group(0)), text)
     text = IPV4_RE.sub(lambda m: _address(m.group(1), own) + (f":{m.group(2)}" if m.group(2) else ""), text)
+    text = _PORT_AFTER_ADDRESS_RE.sub(r"\1_<NUM>", text)
+    text = _UUID_RE.sub("<UUID>", text)
     text = _HEX_ESCAPES_RE.sub("<HEX>", text)
     text = _HEX_RE.sub("<HEX>", text)
     text = _B64_RE.sub(_b64, text)
@@ -262,8 +269,98 @@ def _smb(p: bytes) -> str:
     return "smb2 negotiate\ndialects: " + ",".join(f"{int.from_bytes(d, 'little'):04x}" for d in dialects)
 
 
-def _other(p: bytes) -> str:
-    return f"len: {length_band(len(p))}\nhex: {p[:OTHER_HEX_BYTES].hex()}"
+MONGODB_OPCODES = {1, 2001, 2002, 2003, 2004, 2005, 2006, 2007, 2012, 2013}
+
+
+def _be(b: bytes) -> int:
+    return int.from_bytes(b, "big")
+
+
+def random_fields(p: bytes, own) -> list[tuple[int, int, str]]:
+    """(start, end, marker) of the fields that change with every message, at their places in the protocol's format."""
+    n = len(p)
+    # ONC RPC over TCP (RFC 5531 ch. 9, 11; XDR integers are 4 bytes, most significant first): record mark, xid, msg_type CALL = 0, rpcvers = 2
+    if n >= 16 and p[0] & 0x80 and _be(p[8:12]) == 0 and _be(p[12:16]) == 2:
+        return [(4, 8, "<RND:4>")]
+    # Bitcoin (wiki, Protocol documentation): magic, command 4-15, length 16-19, checksum 20-23, payload from 24
+    if n >= 24 and p[:4] == b"\xf9\xbe\xb4\xd9":
+        fields = [(20, 24, "<RND:4>")]
+        command = p[4:16].rstrip(b"\x00")
+        length = int.from_bytes(p[16:20], "little")
+        if command == b"version" and n >= 44:
+            fields.append((36, 44, "<RND:8>"))
+        elif command in (b"ping", b"pong") and length >= 8 and n >= 32:
+            fields.append((24, 32, "<RND:8>"))                  # nonce
+        return fields
+    # MongoDB (wire protocol, little-endian MsgHeader): messageLength, requestID 4-7, responseTo, opCode 12-15
+    if n >= 16 and int.from_bytes(p[0:4], "little") >= 16 and int.from_bytes(p[12:16], "little") in MONGODB_OPCODES:
+        return [(4, 8, "<RND:4>")]
+    # SOCKS4 (openssh.org socks4.protocol): VN 4, CD 1 or 2, DSTPORT 2-3, DSTIP 4-7, USERID ending with a zero byte
+    # SOCKS4a: DSTIP 0.0.0.x (x != 0) is not an address
+    if n >= 9 and p[0] == 4 and p[1] in (1, 2) and b"\x00" in p[8:]:
+        if p[4:7] == b"\x00\x00\x00" and p[7] != 0:
+            return []
+        return [(4, 8, "<SELF>" if is_own(str(ipaddress.IPv4Address(p[4:8])), own) else "<IP>")]
+    # SSL 2.0 CLIENT-HELLO (draft02 ch. 1.1, 2.5): 2-byte header with the top bit, type 1, version,
+    # lengths of cipher specs (multiple of 3), session id (0 or 16), challenge (16-32)
+    if n >= 11 and p[0] & 0x80 and p[2] == 1:
+        specs, session, challenge = _be(p[5:7]), _be(p[7:9]), _be(p[9:11])
+        if specs > 0 and specs % 3 == 0 and session in (0, 16) and 16 <= challenge <= 32:
+            start = 11 + specs
+            fields = [(start, start + session, f"<RND:{session}>")] if session else []
+            return fields + [(start + session, start + session + challenge, f"<RND:{challenge}>")]
+    return []
+
+
+def cut_masked(text: str, limit: int) -> str:
+    """At most `limit` characters, never a part of a marker"""
+    if len(text) <= limit:
+        return text
+    for m in MARKER_RE.finditer(text):
+        if m.start() < limit < m.end():
+            return text[: m.start()]
+    return text[:limit]
+
+
+def _text_end(p: bytes, pos: int, stop: int) -> int:
+    end = pos
+    while end < stop and 0x20 <= p[end] < 0x7F:
+        end += 1
+    return end
+
+
+def _other(p: bytes, own) -> str:
+    """The first 64 bytes: printable text masked, random fields of known formats as markers, the rest as hex"""
+    fields = sorted(f for f in random_fields(p, own) if f[0] < OTHER_BYTES)
+    tokens: list[str] = []
+    hex_run = bytearray()
+
+    def flush():
+        if hex_run:
+            tokens.append(hex_run.hex())
+            hex_run.clear()
+
+    pos = 0
+    limit = min(len(p), OTHER_BYTES)
+    while pos < limit:
+        field = next((f for f in fields if f[0] == pos), None)
+        if field:
+            flush()
+            tokens.append(field[2])
+            pos = field[1]
+            continue
+        next_field = min([f[0] for f in fields if f[0] > pos], default=len(p))
+        end = _text_end(p, pos, min(next_field, pos + OTHER_TEXT_REACH, len(p)))
+        if end - pos >= OTHER_TEXT_MIN:
+            flush()
+            masked = cut_masked(mask(p[pos:end].decode("latin-1"), own), OTHER_BYTES - pos)
+            tokens.append(f'"{masked}"')
+            pos = end
+            continue
+        hex_run.append(p[pos])
+        pos += 1
+    flush()
+    return f"len: {length_band(len(p))}\ndata: {' '.join(tokens)}"
 
 
 @dataclass
@@ -294,7 +391,7 @@ def extract(p: bytes, own) -> Features:
         except tls.Partial:
             template = "tls_partial"
         except tls.NotClientHello:
-            template = "tls_unknown\n" + _other(p)
+            template = "tls_unknown\n" + _other(p, own)
     elif protocol == "ssh":
         template = _ssh(p, own)
     elif protocol == "rdp":
@@ -304,7 +401,7 @@ def extract(p: bytes, own) -> Features:
     elif protocol == "http2":
         template = f"preface\nlen: {length_band(len(p))}"
     else:
-        template = _other(p)
+        template = _other(p, own)
     template = _clean(template)
     return Features(protocol, template, template_id(protocol, template), iocs(p, own), fingerprint, sni, safe_preview(p))
 

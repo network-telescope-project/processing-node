@@ -6,8 +6,9 @@
     python -m src.payloads messages [--from DAY] [--to DAY] [--dry-run]
                                                     build the messages of the ingested files again (after a backfill,
                                                     or files older than 2 days without them)
-    python -m src.payloads templates [--sample N] [--days N] [--protocol P]
-                                                    a random sample of templates to check by hand (defanged)
+    python -m src.payloads templates [--from DAY --to DAY | --days N] [--frequent N] [--sample N] [--protocol P]
+                                                    templates to check by hand: N with at least 10
+                                                    sources and N more at random
 
 A payload is attack traffic: `show` prints a hex dump, never the raw bytes (a terminal would act on control characters
 hidden in them). Do not save a payload to a file or open it in a browser or editor.
@@ -143,27 +144,48 @@ def _messages(db, args) -> int:
 
 
 def _templates(db, args) -> int:
-    where = "m.ts >= now() - INTERVAL {d:UInt32} DAY" + (" AND f.protocol = {p:String}" if args.protocol else "")
+    if (args.first is None) != (args.last is None):
+        print("error: give both --from and --to, or neither", file=sys.stderr)
+        return 1
+    if args.first is not None and args.first > args.last:
+        print("error: --from is after --to", file=sys.stderr)
+        return 1
+    if args.first is not None:
+        where = ("m.ts >= toDateTime({first:Date}, 'UTC') AND m.ts < toDateTime({last:Date}, 'UTC') + INTERVAL 1 DAY")
+        span = f"of {args.first} to {args.last} (UTC)"
+    else:
+        where = "m.ts >= now() - INTERVAL {d:UInt32} DAY"
+        span = f"of the last {args.days} days"
+    if args.protocol:
+        where += " AND f.protocol = {p:String}"
     rows = db.query(
         "SELECT toString(f.template_id) AS tid, any(f.protocol), uniqExact(m.src_ip) AS sources, count() AS messages, any(f.preview) "
         "FROM payload_messages AS m INNER JOIN (SELECT sha256, template_id, protocol, preview FROM payload_features FINAL "
         "WHERE extractor_version = {v:UInt16}) AS f ON m.sha256 = f.sha256 "
         f"WHERE {where} GROUP BY tid ORDER BY tid",
-        parameters={"d": args.days, "p": args.protocol or "", "v": EXTRACTOR_VERSION},
+        parameters={"v": EXTRACTOR_VERSION, "p": args.protocol or "",
+                    **({"first": args.first, "last": args.last} if args.first is not None else {"d": args.days})},
     ).result_rows
     if not rows:
-        print(f"No templates in the last {args.days} days")
+        print(f"No templates {span}")
         return 0
-    sample = random.Random(args.seed).sample(rows, min(args.sample, len(rows)))
-    sample.sort(key=lambda r: -r[2])
+    rnd = random.Random(args.seed)
+    frequent = [r for r in rows if r[2] >= args.min_sources]
+    chosen = rnd.sample(frequent, min(args.frequent, len(frequent)))
+    picked = {r[0] for r in chosen}
+    rest = [r for r in rows if r[0] not in picked]
+    sample = sorted(chosen, key=lambda r: -r[2]) + sorted(rnd.sample(rest, min(args.sample, len(rest))), key=lambda r: -r[2])
     texts = dict(db.query(
         "SELECT toString(template_id) AS tid, any(template) FROM payload_templates WHERE extractor_version = {v:UInt16} "
         "AND tid IN {ids:Array(String)} GROUP BY tid",
         parameters={"v": EXTRACTOR_VERSION, "ids": [r[0] for r in sample]},
     ).result_rows)
-    print(f"{len(sample)} of {len(rows)} templates of the last {args.days} days (extractor version {EXTRACTOR_VERSION}, "
-          f"seed {args.seed}), most sources first\n")
+    print(f"{len(rows)} templates {span} (extractor version {EXTRACTOR_VERSION}, seed {args.seed}): "
+          f"{len(chosen)} of the {len(frequent)} with at least {args.min_sources} sources, then {len(sample) - len(chosen)} "
+          f"of the other {len(rest)} at random; most sources first in each part\n")
     for i, (tid, protocol, sources, messages, preview) in enumerate(sample, 1):
+        if i == len(chosen) + 1:
+            print("--- random from the rest ---\n")
         print(f"[{i}] {printable(tid)}  {printable(protocol)}  sources {sources}  messages {messages}")
         for line in texts.get(tid, "").split("\n"):
             print(f"      {printable(line)}")
@@ -191,8 +213,12 @@ def main(argv: list[str] | None = None) -> int:
     m.set_defaults(fn=_messages)
 
     t = sub.add_parser("templates", help="a random sample of templates to check by hand (defanged)")
-    t.add_argument("--sample", type=int, default=50, help="how many templates (default 50)")
+    t.add_argument("--frequent", type=int, default=30, help="how many templates with at least --min-sources sources (default 30)")
+    t.add_argument("--min-sources", type=int, default=10, help="sources of a frequent template (default 10)")
+    t.add_argument("--sample", type=int, default=20, help="how many more templates at random from the rest (default 20)")
     t.add_argument("--days", type=int, default=7, help="templates of messages from the last N days (default 7)")
+    t.add_argument("--from", dest="first", type=_day, help="first day (UTC) of the messages, YYYY-MM-DD (instead of --days)")
+    t.add_argument("--to", dest="last", type=_day, help="last day (UTC) of the messages, YYYY-MM-DD")
     t.add_argument("--protocol", help="only this protocol (http, tls, ssh, rdp, smb, rtsp, http2, other)")
     t.add_argument("--seed", type=int, default=1, help="the random sample's seed (default 1)")
     t.set_defaults(fn=_templates)
