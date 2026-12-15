@@ -10,7 +10,7 @@ from datetime import date, datetime, timedelta, timezone
 import maxminddb
 
 from src.enricher.metadata.metadata_enricher import ASN_DB
-from src.enricher.ti.catalog import BY_ID
+from src.enricher.ti.lists.catalog import BY_ID
 from src.enricher.ti.labels.evidence import DayData, Evidence, EvidenceQueries, window
 from src.enricher.ti.labels.rules import (
     LABELS, RULESET_VERSION, STRENGTH, TWO_PHASE_WINDOW_S, decide_label, novelty, reasons,
