@@ -13,7 +13,8 @@ from src.enricher.metadata.metadata_enricher import ASN_DB
 from src.enricher.ti.lists.catalog import BY_ID
 from src.enricher.ti.labels.evidence import DayData, Evidence, EvidenceQueries, window
 from src.enricher.ti.labels.rules import (
-    LABELS, RULESET_VERSION, STRENGTH, TWO_PHASE_WINDOW_S, decide_label, novelty, reasons,
+    INTENT_EVIDENCE, LABELS, MALICIOUS_LABELS, RULESET_VERSION, STRENGTH, TWO_PHASE_WINDOW_S, decide_label, novelty,
+    reasons,
 )
 from src.health.ingest_watchdog import INGEST_STALE_SECONDS
 from src.payloads.features import EXTRACTOR_VERSION
@@ -28,7 +29,9 @@ EVIDENCE_COLUMNS = ["day", "src_ip", "evidence_id", "ruleset_version", "strength
 INDICATOR_COLUMNS = ["as_of_day", "ip", "ruleset_version", "label", "label_rank", "confidence", "family", "reasons",
                      "conflict", "new_strict", "new_loose", "threat_lists", "allowlists", "first_seen", "last_seen",
                      "packets", "syns", "messages", "dst_addrs", "dst_ports", "active_days", "branches", "top_ports",
-                     "asn", "asn_name", "prefix", "country", "computed_at"]
+                     "asn", "asn_name", "prefix", "country", "group_id", "computed_at"]
+COLUMN = {name: i for i, name in enumerate(INDICATOR_COLUMNS)}
+INHERITED_CONFIDENCE = "medium"
 
 
 def _utc(t: datetime | None) -> datetime | None:
@@ -41,6 +44,7 @@ def _utc(t: datetime | None) -> datetime | None:
 class Completeness:
     waiting: list[str] = field(default_factory=list)
     notes: list[str] = field(default_factory=list)
+    silent: list[str] = field(default_factory=list)
 
     @property
     def ok(self) -> bool:
@@ -53,6 +57,7 @@ class DayResult:
     sources: int
     evidence: list[list]
     indicators: list[list]
+    threat_fp: dict = field(default_factory=dict)
 
     def label_counts(self) -> Counter:
         return Counter(row[3] for row in self.indicators)
@@ -65,14 +70,17 @@ class LabelGenerator:
         self._queries = EvidenceQueries(db)
 
     def completeness(self, day: date, now: datetime | None = None) -> Completeness:
-        """Every active sensor has its pcaps, the messages of those pcaps and its responder logs up to 10 min past the day."""
+        """The data of the day's evidence window is complete"""
+        return self.ready(*window(day), now=now)
+
+    def ready(self, ws: datetime, we: datetime, now: datetime | None = None) -> Completeness:
+        """Every sensor active in [ws, we) has its pcaps, the messages of those pcaps and its responder logs up to 10 min past we"""
         now = now or datetime.now(timezone.utc)
-        ws, we = window(day)
         need = we + COMPLETE_AFTER
         stale = timedelta(seconds=INGEST_STALE_SECONDS)
         result = Completeness()
         if need > now:
-            result.waiting.append(f"the day ends at {we:%Y-%m-%d %H:%M} UTC, data is complete 10 min later")
+            result.waiting.append(f"the window ends at {we:%Y-%m-%d %H:%M} UTC, data is complete 10 min later")
             return result
 
         files = self._db.query(
@@ -92,6 +100,7 @@ class LabelGenerator:
                 last_ingest = max(f[3] for f in sensor_files)
                 if now - last_ingest > stale:
                     result.notes.append(f"{sensor}: no pcap since {last_ingest:%Y-%m-%d %H:%M} UTC, not waiting for it")
+                    result.silent.append(sensor)
                 else:
                     result.waiting.append(f"{sensor}: pcaps reach {newest:%Y-%m-%d %H:%M} UTC, need {need:%Y-%m-%d %H:%M} UTC")
                     continue
@@ -109,6 +118,8 @@ class LabelGenerator:
             if newest < need:
                 if now - last_ingest > stale:
                     result.notes.append(f"{sensor}: no responder log since {last_ingest:%Y-%m-%d %H:%M} UTC, not waiting for it")
+                    if sensor not in result.silent:
+                        result.silent.append(sensor)
                 else:
                     result.waiting.append(f"{sensor}: responder logs reach {newest:%Y-%m-%d %H:%M} UTC, need {need:%Y-%m-%d %H:%M} UTC")
 
@@ -152,6 +163,7 @@ class LabelGenerator:
                 by_ip.setdefault(e.ip, set()).add(e.evidence_id)
 
         indicators = []
+        threat_fp = {}
         reader = asn_reader()
         for ip, s in sorted(data.sources.items()):
             asn, asn_name, prefix = network(reader, ip, s.asn, s.asn_name)
@@ -160,19 +172,54 @@ class LabelGenerator:
             listings = data.listings.get(ip, [])
             at_first = [BY_ID[l.source_id].fp_risk for l in listings
                         if l.source_id in BY_ID and BY_ID[l.source_id].source_class == "threat" and l.on(s.first_seen)]
+            threat_fp[ip] = at_first
             new_strict, new_loose = novelty(label, at_first)
             threat, allow = self._on_lists(listings, data, data_end(day))
             indicators.append([day, ip, self._version, label, LABELS.index(label), confidence, family, reasons(ev),
                                conflict, new_strict, new_loose, sorted(threat), sorted(allow), s.first_seen,
                                s.last_seen, s.packets, s.syns, s.messages, s.dst_addrs, s.dst_ports, s.active_days,
-                               s.branches, s.top_ports, asn, asn_name, prefix, s.country, computed_at])
+                               s.branches, s.top_ports, asn, asn_name, prefix, s.country, 0, computed_at])
         if reader is not None:
             reader.close()
 
         rows = [[day, e.ip, e.evidence_id, self._version, STRENGTH[e.evidence_id], e.count, e.total, e.value,
                  e.first_ts, e.last_ts, computed_at]
                 for e in sorted(evidence, key=lambda e: (e.ip, e.evidence_id))]
-        return DayResult(day, len(data.sources), rows, indicators)
+        return DayResult(day, len(data.sources), rows, indicators, threat_fp)
+
+    def inherit(self, result: DayResult, groups: dict) -> Counter:
+        """Labels from the day's activity groups, changes result in place"""
+        counts = Counter()
+        computed_at = result.indicators[0][COLUMN["computed_at"]] if result.indicators else datetime.now(timezone.utc)
+        start = datetime(result.day.year, result.day.month, result.day.day, tzinfo=timezone.utc)
+        for row in result.indicators:
+            g = groups.get(row[COLUMN["ip"]])
+            if g is None:
+                continue
+            row[COLUMN["group_id"]] = g.group_id
+            if g.link not in ("strong", "medium") or g.category not in MALICIOUS_LABELS:
+                continue
+            own = set(row[COLUMN["reasons"]])
+            if own & INTENT_EVIDENCE:
+                counts["own_intent"] += 1
+                continue
+            if "allowlisted" in own:
+                row[COLUMN["conflict"]] = 1
+                counts["conflict"] += 1
+            else:
+                label = g.category
+                row[COLUMN["label"]], row[COLUMN["label_rank"]] = label, LABELS.index(label)
+                row[COLUMN["confidence"]] = INHERITED_CONFIDENCE
+                row[COLUMN["family"]] = g.family
+                at_first = result.threat_fp.get(row[COLUMN["ip"]], [])
+                row[COLUMN["new_strict"]], row[COLUMN["new_loose"]] = novelty(label, at_first)
+                counts[label] += 1
+            row[COLUMN["reasons"]] = reasons(own | {"inherited_from"})
+            result.evidence.append([result.day, row[COLUMN["ip"]], "inherited_from", self._version,
+                                    STRENGTH["inherited_from"], 1, g.size, g.value, start,
+                                    start + timedelta(days=1) - timedelta(microseconds=1), computed_at])
+        result.evidence.sort(key=lambda r: (r[1], r[2]))
+        return counts
 
     @staticmethod
     def _on_lists(listings: list, data: DayData, t: datetime) -> tuple[dict, dict]:
@@ -222,6 +269,8 @@ def data_end(day: date) -> datetime:
 
 def asn_reader():
     if not ASN_DB.exists():
+        logger.warning(f"GeoLite2-ASN not found ({ASN_DB}): prefix stays empty, ASN from source_enrichment. "
+                       f"Run by hand: set GEOIP_DB_DIR as the service does (setup.sh: <project>/docker/geoip)")
         return None
     return maxminddb.open_database(str(ASN_DB))
 

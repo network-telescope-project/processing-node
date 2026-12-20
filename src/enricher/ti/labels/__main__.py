@@ -2,7 +2,8 @@
 
     python -m src.enricher.ti.labels evidence [--from DAY] [--to DAY]   compute the days (default: yesterday, UTC)
 
-A day is computed only when its data is complete. Recomputing a day replaces its rows.
+A day is computed only when its data is complete. Recomputing a day replaces its rows; when the day already has its
+daily activity groups (nt-ti), the members inherit from them again.
 """
 from __future__ import annotations
 
@@ -18,6 +19,7 @@ from dotenv import load_dotenv
 load_dotenv(dotenv_path=Path(__file__).parents[4] / ".env")
 
 from src.db import ensure_schema, get_client
+from src.enricher.ti.groups import inherit
 from src.enricher.ti.labels.generator import LabelGenerator
 from src.enricher.ti.labels.rules import LABELS, RULESET_VERSION
 
@@ -50,11 +52,14 @@ def _evidence(db, args) -> int:
         else:
             started = time.monotonic()
             result = generator.compute(day)
+            groups = inherit.from_db(db, day)
+            inherited = generator.inherit(result, groups) if groups else None
             generator.write(result)
             counts = result.label_counts()
             labels = ", ".join(f"{label} {counts[label]}" for label in LABELS if counts[label]) or "-"
-            print(f"{day}: {result.sources} sources, {len(result.evidence)} evidence rows, labels: {labels} "
-                  f"({time.monotonic() - started:.1f} s)", flush=True)
+            print(f"{day}: {result.sources} sources, {len(result.evidence)} evidence rows, labels: {labels}"
+                  + (f", from the day's groups: {dict(inherited)}" if groups else "")
+                  + f" ({time.monotonic() - started:.1f} s)", flush=True)
         day += timedelta(days=1)
     if skipped:
         print(f"{skipped} days skipped", flush=True)

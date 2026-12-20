@@ -14,7 +14,7 @@ TRUSTED_FP_RISK = ("low", "medium")
 LABELS = ["malware_distribution", "exploitation", "botnet_propagation", "benign_scanner", "service_probing", "recon",
           "insufficient_evidence"]
 MALICIOUS_LABELS = {"malware_distribution", "exploitation", "botnet_propagation"}
-STRENGTHS = ["intent", "tool", "behaviour", "context"]
+STRENGTHS = ["intent", "inherited", "tool", "behaviour", "context"]
 STRENGTH = {
     "mirai_seq": "intent", "downloader": "intent",
     "zmap_ipid": "tool", "masscan_ipid": "tool", "nmap_seq": "tool",
@@ -22,7 +22,9 @@ STRENGTH = {
     "data_after_handshake": "behaviour", "two_phase": "behaviour", "two_phase_passive": "behaviour",
     "iot_ports": "behaviour",
     "protocol": "context", "allowlisted": "context", "ti_listed": "context",
+    "inherited_from": "inherited",
 }
+INTENT_EVIDENCE = {"downloader", "mirai_seq"}
 RECON_EVIDENCE = {"zmap_ipid", "masscan_ipid", "nmap_seq", "irregular_syn", "constant_seq", "stateless", "handshake"}
 LABEL_EVIDENCE = {
     "malware_distribution": {"downloader"},
@@ -34,7 +36,7 @@ LABEL_EVIDENCE = {
 
 def decide_label(ev: set[str]) -> tuple[str, str, str, int]:
     """(label, confidence, family, conflict) from the evidence ids of one source (the first matching rule wins)."""
-    intent = bool(ev & {"downloader", "mirai_seq"})
+    intent = bool(ev & INTENT_EVIDENCE)
     conflict = int(intent and "allowlisted" in ev)
     family = "mirai" if "mirai_seq" in ev else ""
     if ev & LABEL_EVIDENCE["malware_distribution"]:

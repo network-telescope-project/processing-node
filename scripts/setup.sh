@@ -380,6 +380,39 @@ systemctl daemon-reload
 systemctl enable nt-processing
 ok "Systemd unit 'nt-processing' installed and enabled."
 
+# --Systemd service for the TI telescope generates (labels, activity groups)---
+cat > /etc/systemd/system/nt-ti.service <<EOF
+[Unit]
+Description=Network Telescope - TI labels and activity groups
+After=network-online.target docker.service
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=${NT_USER}
+Group=${NT_GROUP}
+WorkingDirectory=${PROJECT_ROOT}
+EnvironmentFile=${ENV_FILE}
+Environment=GEOIP_DB_DIR=${DOCKER_DIR}/geoip
+Environment=ALERT_STATE_FILE=/var/lib/nt-ti/alerts.json
+StateDirectory=nt-ti
+ExecStart=${VENV_DIR}/bin/python -m src.enricher.ti.service
+Nice=10
+MemoryMax=${GROUPS_MEMORY_MAX:-8G}
+Restart=always
+RestartSec=30
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=nt-ti
+
+[Install]
+WantedBy=multi-user.target
+EOF
+
+systemctl daemon-reload
+systemctl enable nt-ti
+ok "Systemd unit 'nt-ti' installed and enabled (memory limit ${GROUPS_MEMORY_MAX:-8G})."
+
 # --Firewall-----------------------------------------------------------------
 if [[ -z "${MGMT_ALLOW_FROM:-}" ]]; then
     err "MGMT_ALLOW_FROM is not set in ${ENV_FILE} (networks allowed to ssh to port 22) - not enabling the firewall."

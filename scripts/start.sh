@@ -255,6 +255,7 @@ fi
 # --Systemd service-----------------------------------------------------------
 echo ""
 check_or_start_service nt-processing
+check_or_start_service nt-ti
 check_or_start_service prometheus-node-exporter
 
 METRICS_OK=0
