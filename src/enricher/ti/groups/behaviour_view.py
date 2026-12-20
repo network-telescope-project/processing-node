@@ -7,7 +7,7 @@ from dataclasses import dataclass, field
 import numpy as np
 from sklearn.cluster import HDBSCAN
 
-from src.enricher.ti.groups.params import BEHAVIOUR_MIN_CLUSTER, BLOCK_WEIGHTS, CLIP_QUANTILES, MIN_ATTEMPTS, TOP_PORTS
+from src.enricher.ti.groups import params as P
 
 BRANCHES = ("passive", "r-irregular", "r-regular")
 
@@ -38,7 +38,7 @@ def _scaled(column: np.ndarray, known: np.ndarray | None = None) -> np.ndarray:
     out = np.zeros(len(column))
     if not known.any():
         return out
-    lo, hi = np.quantile(column[known], CLIP_QUANTILES)
+    lo, hi = np.quantile(column[known], P.CLIP_QUANTILES)
     x = np.clip(column[known], lo, hi)
     sd = x.std()
     out[known] = (x - x.mean()) / sd if sd > 0 else 0.0
@@ -52,9 +52,11 @@ def _unit_variance(block: np.ndarray) -> np.ndarray:
     return centered / math.sqrt(total) if total > 0 else centered
 
 
-def matrix(activity: dict, window_hours: int, branch_sizes: dict, top_ports: int = TOP_PORTS) -> tuple[list, np.ndarray, list]:
+def matrix(activity: dict, window_hours: int, branch_sizes: dict,
+           top_ports: int | None = None) -> tuple[list, np.ndarray, list]:
     """(ips, feature matrix, port columns) of the sources with at least MIN_ATTEMPTS attempts"""
-    ips = sorted(ip for ip, a in activity.items() if a.attempts >= MIN_ATTEMPTS)
+    top_ports = P.TOP_PORTS if top_ports is None else top_ports
+    ips = sorted(ip for ip, a in activity.items() if a.attempts >= P.MIN_ATTEMPTS)
     if not ips:
         return ips, np.zeros((0, 0)), []
     acts = [activity[ip] for ip in ips]
@@ -92,12 +94,13 @@ def matrix(activity: dict, window_hours: int, branch_sizes: dict, top_ports: int
     }
     parts = []
     for name, features in blocks.items():
-        scale = math.sqrt(BLOCK_WEIGHTS[name] / len(features))
+        scale = math.sqrt(P.BLOCK_WEIGHTS[name] / len(features))
         parts += [(f if f.ndim == 2 else f[:, None]) * scale for f in features]
     return ips, np.hstack(parts), columns
 
 
-def build(activity: dict, window_hours: int, branch_sizes: dict, min_cluster: int = BEHAVIOUR_MIN_CLUSTER) -> BehaviourView:
+def build(activity: dict, window_hours: int, branch_sizes: dict, min_cluster: int | None = None) -> BehaviourView:
+    min_cluster = P.BEHAVIOUR_MIN_CLUSTER if min_cluster is None else min_cluster
     ips, x, columns = matrix(activity, window_hours, branch_sizes)
     view = BehaviourView(ports=columns)
     if len(ips) < min_cluster:

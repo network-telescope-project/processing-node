@@ -7,7 +7,7 @@ CREATE TABLE IF NOT EXISTS telescope.source_evidence
     src_ip           IPv4,
     evidence_id      LowCardinality(String),
     ruleset_version  UInt16,
-    strength         LowCardinality(String),        -- intent / tool / behaviour / context
+    strength         LowCardinality(String),        -- intent / inherited / tool / behavior / context
     count            UInt64,                        -- matching SYNs, connections, messages or lists
     total            UInt64,
     value            String,
@@ -50,11 +50,14 @@ CREATE TABLE IF NOT EXISTS telescope.indicators
     asn_name         LowCardinality(String),
     prefix           String,
     country          LowCardinality(String),
+    group_id         UInt32 DEFAULT 0,              -- the activity group of the day's daily run (0 = none)
     computed_at      DateTime64(6, 'UTC')
 )
 ENGINE = ReplacingMergeTree(computed_at)
 PARTITION BY toYYYYMM(as_of_day)
 ORDER BY (as_of_day, ip, ruleset_version);
+
+ALTER TABLE telescope.indicators ADD COLUMN IF NOT EXISTS group_id UInt32 DEFAULT 0 AFTER country;
 
 
 -- View for one row per IP ever seen (for browsing)
@@ -64,6 +67,8 @@ WITH
     day_versions AS (SELECT as_of_day, max(ruleset_version) FROM telescope.indicators GROUP BY as_of_day),
     strongest AS (
         SELECT ip, min(label_rank) AS strongest_rank, argMin(label, label_rank) AS strongest_label,
+               argMin(has(reasons, 'inherited_from'), (label_rank, has(reasons, 'inherited_from')))
+                   AS strongest_inherited,
                max(as_of_day) AS last_day
         FROM telescope.indicators
         WHERE (as_of_day, ruleset_version) IN day_versions
@@ -75,6 +80,7 @@ SELECT
     if(i.as_of_day > last_computed_day - 7, 'active', 'expired') AS status,
     s.strongest_label AS strongest_label,
     s.strongest_rank AS strongest_rank,
+    s.strongest_inherited AS strongest_inherited,
     t.strongest_first AS strongest_first,
     t.strongest_last AS strongest_last
 FROM
@@ -93,8 +99,9 @@ LEFT JOIN
     FROM telescope.source_evidence AS e
     INNER JOIN strongest AS k ON k.ip = e.src_ip
     WHERE (e.day, e.ruleset_version) IN day_versions
-      AND has(multiIf(k.strongest_label = 'malware_distribution', ['downloader'],
-                      k.strongest_label = 'botnet_propagation', ['mirai_seq'],
+      AND has(multiIf(k.strongest_label = 'malware_distribution', ['downloader', 'inherited_from'],
+                      k.strongest_label = 'exploitation', ['inherited_from'],
+                      k.strongest_label = 'botnet_propagation', ['mirai_seq', 'inherited_from'],
                       k.strongest_label = 'service_probing', ['data_after_handshake', 'protocol'],
                       k.strongest_label = 'recon', ['zmap_ipid', 'masscan_ipid', 'nmap_seq', 'irregular_syn',
                                                     'constant_seq', 'stateless', 'handshake'],

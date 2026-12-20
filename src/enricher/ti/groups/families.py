@@ -8,7 +8,7 @@ from rapidfuzz.distance import Levenshtein
 from rapidfuzz.process import cdist
 from sklearn.cluster import HDBSCAN
 
-from src.enricher.ti.groups.params import FAMILY_MAX_DISTANCE, FAMILY_MIN_CLUSTER, FAMILY_TEXT_CHARS, MAX_TEMPLATES
+from src.enricher.ti.groups import params as P
 
 
 @dataclass(frozen=True)
@@ -36,8 +36,9 @@ def _own(t: Template) -> str:
     return f"{t.protocol}:{t.template_id}"
 
 
-def build(templates: list[Template], max_templates: int = MAX_TEMPLATES,
-          max_distance: float = FAMILY_MAX_DISTANCE) -> Families:
+def build(templates: list[Template], max_templates: int | None = None, max_distance: float | None = None) -> Families:
+    max_templates = P.MAX_TEMPLATES if max_templates is None else max_templates
+    max_distance = P.FAMILY_MAX_DISTANCE if max_distance is None else max_distance
     out = Families({})
     by_count = sorted(templates, key=lambda t: (-t.sources, t.template_id))
     compared: dict[str, list[Template]] = defaultdict(list)
@@ -61,18 +62,18 @@ def build(templates: list[Template], max_templates: int = MAX_TEMPLATES,
 
 
 def distances(texts: list[str]) -> np.ndarray:
-    cut = [t[:FAMILY_TEXT_CHARS] for t in texts]
+    cut = [t[:P.FAMILY_TEXT_CHARS] for t in texts]
     return cdist(cut, cut, scorer=Levenshtein.normalized_distance, workers=-1, dtype=np.float32)
 
 
 def _cluster(group: list[Template], max_distance: float, out: Families) -> None:
     """group is sorted by sources (most first), so the first member of a cluster is its most common template"""
     labels = np.full(len(group), -1)
-    if len(group) >= FAMILY_MIN_CLUSTER:
+    if len(group) >= P.FAMILY_MIN_CLUSTER:
         d = distances([t.text for t in group]).astype(np.float64)
-        labels = HDBSCAN(min_cluster_size=FAMILY_MIN_CLUSTER, metric="precomputed").fit_predict(d)
+        labels = HDBSCAN(min_cluster_size=P.FAMILY_MIN_CLUSTER, metric="precomputed").fit_predict(d)
         if (labels < 0).all():
-            labels = HDBSCAN(min_cluster_size=FAMILY_MIN_CLUSTER, metric="precomputed",
+            labels = HDBSCAN(min_cluster_size=P.FAMILY_MIN_CLUSTER, metric="precomputed",
                              allow_single_cluster=True).fit_predict(d)
     else:
         d = None

@@ -10,7 +10,7 @@ from sklearn.decomposition import TruncatedSVD
 from sklearn.preprocessing import normalize
 
 from src.enricher.ti.groups.families import Families
-from src.enricher.ti.groups.params import COMMON_FAMILY_SHARE, MIN_FAMILY_SOURCES, PAYLOAD_MIN_CLUSTER, SEED, SVD_COMPONENTS
+from src.enricher.ti.groups import params as P
 
 
 @dataclass
@@ -28,8 +28,11 @@ class PayloadView:
         return self.weight.get(family, 0) > 0
 
 
-def build(source_templates: dict, families: Families, min_cluster: int = PAYLOAD_MIN_CLUSTER,
-          common_share: float = COMMON_FAMILY_SHARE, min_sources: int = MIN_FAMILY_SOURCES) -> PayloadView:
+def build(source_templates: dict, families: Families, min_cluster: int | None = None,
+          common_share: float | None = None, min_sources: int | None = None) -> PayloadView:
+    min_cluster = P.PAYLOAD_MIN_CLUSTER if min_cluster is None else min_cluster
+    common_share = P.COMMON_FAMILY_SHARE if common_share is None else common_share
+    min_sources = P.MIN_FAMILY_SOURCES if min_sources is None else min_sources
     view = PayloadView(sources=len(source_templates))
     for ip in sorted(source_templates):
         fams = {families.family_of[t] for t in source_templates[ip] if t in families.family_of}
@@ -62,9 +65,9 @@ def build(source_templates: dict, families: Families, min_cluster: int = PAYLOAD
         view.cluster = {ip: -1 for ip in ips}
         return view
     x = normalize(csr_matrix((vals, (rows, cols)), shape=(len(ips), len(columns))))
-    k = min(SVD_COMPONENTS, len(columns) - 1, len(ips) - 1)
+    k = min(P.SVD_COMPONENTS, len(columns) - 1, len(ips) - 1)
     if k >= 2:
-        x = normalize(TruncatedSVD(n_components=k, random_state=SEED).fit_transform(x))
+        x = normalize(TruncatedSVD(n_components=k, random_state=P.SEED).fit_transform(x))
     else:
         x = x.toarray()
     labels = HDBSCAN(min_cluster_size=min_cluster).fit_predict(x)

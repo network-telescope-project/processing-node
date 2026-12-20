@@ -3,8 +3,7 @@ from __future__ import annotations
 from collections import Counter
 from dataclasses import dataclass, field
 
-from src.enricher.ti.groups.params import (AGREEMENT_LIFT, AGREEMENT_SHARE, BEHAVIOUR_MIN_CLUSTER, MIN_LOADER_SOURCES,
-                                          PAYLOAD_MIN_CLUSTER, RELATED_FAMILY_SHARE)
+from src.enricher.ti.groups import params as P
 
 
 @dataclass
@@ -27,8 +26,9 @@ class Group:
 
 
 def join(sources: list, iocs: dict, payload_cluster: dict, behaviour_cluster: dict,
-         families_of: dict, rare, payload_min: int = PAYLOAD_MIN_CLUSTER,
-         behaviour_min: int = BEHAVIOUR_MIN_CLUSTER) -> tuple[dict, list]:
+         families_of: dict, rare, payload_min: int | None = None, behaviour_min: int | None = None) -> tuple[dict, list]:
+    payload_min = P.PAYLOAD_MIN_CLUSTER if payload_min is None else payload_min
+    behaviour_min = P.BEHAVIOUR_MIN_CLUSTER if behaviour_min is None else behaviour_min
     members = {ip: Member(payload_cluster=payload_cluster.get(ip, -1), behaviour_cluster=behaviour_cluster.get(ip, -1))
                for ip in sorted(sources)}
     for ip in members:
@@ -54,7 +54,7 @@ def join(sources: list, iocs: dict, payload_cluster: dict, behaviour_cluster: di
             senders.setdefault(ioc, set()).add(ip)
     for ioc, ips in sorted(senders.items(), key=lambda kv: (-len(kv[1]), kv[0])):
         left = free(ips)
-        if len(ips) >= MIN_LOADER_SOURCES and len(left) >= MIN_LOADER_SOURCES:
+        if len(ips) >= P.MIN_LOADER_SOURCES and len(left) >= P.MIN_LOADER_SOURCES:
             add(left, "strong", f"loader {ioc} sent by {len(ips)} sources")
 
     # 2. payload clusters, checked against the behavior view
@@ -68,7 +68,7 @@ def join(sources: list, iocs: dict, payload_cluster: dict, behaviour_cluster: di
         top, n = max(((b, k) for b, k in votes.items() if b >= 0), key=lambda bk: (bk[1], -bk[0]), default=(-1, 0))
         share = n / len(left)
         lift = share / (behaviour_size[top] / total) if top >= 0 else 0.0
-        if top >= 0 and share >= AGREEMENT_SHARE and lift >= AGREEMENT_LIFT:
+        if top >= 0 and share >= P.AGREEMENT_SHARE and lift >= P.AGREEMENT_LIFT:
             link, reason = "medium", f"payload cluster {cluster}; behaviour cluster {top} holds {share:.0%} ({lift:.1f}x)"
         else:
             link, reason = "weak", (f"payload cluster {cluster}; behaviour does not agree "
@@ -104,7 +104,7 @@ def _relate(groups: list, senders: dict, families_of: dict, rare) -> None:
     for g in groups:
         counts = Counter(f for ip in g.members for f in families_of.get(ip, ()) if rare(f))
         for f, n in counts.items():
-            if n >= RELATED_FAMILY_SHARE * len(g.members):
+            if n >= P.RELATED_FAMILY_SHARE * len(g.members):
                 common.setdefault(f, []).append(g.run_group)
     for found in common.values():
         for g in found:

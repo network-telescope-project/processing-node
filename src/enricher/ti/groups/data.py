@@ -6,7 +6,7 @@ from datetime import date, datetime
 
 from src.enricher.ti.groups.behaviour_view import Activity
 from src.enricher.ti.groups.families import Template
-from src.enricher.ti.groups.params import HANDSHAKE_WINDOW_S
+from src.enricher.ti.groups import params as P
 from src.payloads.features import EXTRACTOR_VERSION
 
 WS, WE = "toDateTime64({ws:String}, 6, 'UTC')", "toDateTime64({we:String}, 6, 'UTC')"
@@ -112,7 +112,7 @@ class WindowQueries:
                                       s.local_port AS local_port, 1 AS ok, max(a.payload_len > 0) AS data
                                FROM s INNER JOIN a ON a.src_ip = s.peer_ip AND a.src_port = s.peer_port
                                     AND a.dst_ip = s.local_ip AND a.dst_port = s.local_port AND a.tcp_ack = s.exp
-                               WHERE a.ats >= s.ts AND a.ats < s.ts + INTERVAL {HANDSHAKE_WINDOW_S} SECOND
+                               WHERE a.ats >= s.ts AND a.ats < s.ts + INTERVAL {int(P.HANDSHAKE_WINDOW_S)} SECOND
                                GROUP BY peer_ip, peer_port, local_ip, local_port),
                      c AS (SELECT DISTINCT peer_ip, peer_port, local_ip, local_port FROM s)
                 SELECT c.peer_ip, count(), countIf(pr.ok = 1), countIf(pr.data = 1)
@@ -123,12 +123,21 @@ class WindowQueries:
             if a is not None:
                 a.synacks, a.handshakes, a.with_data = synacks, handshakes, with_data
 
-    def indicators(self, day: date) -> tuple[int, dict]:
-        """(ruleset version, ip -> (evidence ids, family)) of the newest ruleset computed for the day"""
+    def indicators(self, day: date, latest: bool = False) -> tuple[int, date | None, dict]:
+        """(ruleset version, day used, ip -> (evidence ids, family)) of the newest ruleset of the day, or with latest
+        of the newest day computed up to it. An inherited label adds no family: categories count only own evidence."""
+        if latest:
+            used = self._db.query("SELECT max(as_of_day) FROM indicators WHERE as_of_day <= {d:Date}",
+                                  parameters={"d": day}).first_row[0]
+            if not used or used.year < 2000:
+                return 0, None, {}
+        else:
+            used = day
         version = self._db.query("SELECT max(ruleset_version) FROM indicators WHERE as_of_day = {d:Date}",
-                                 parameters={"d": day}).first_row[0]
+                                 parameters={"d": used}).first_row[0]
         if not version:
-            return 0, {}
+            return 0, None, {}
         rows = self._rows("SELECT ip, reasons, family FROM indicators FINAL "
-                          "WHERE as_of_day = {d:Date} AND ruleset_version = {v:UInt16}", {"d": day, "v": version})
-        return version, {ip: (set(reasons), family) for ip, reasons, family in rows}
+                          "WHERE as_of_day = {d:Date} AND ruleset_version = {v:UInt16}", {"d": used, "v": version})
+        return version, used, {ip: (set(reasons), "" if "inherited_from" in reasons else family)
+                               for ip, reasons, family in rows}
