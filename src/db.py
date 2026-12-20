@@ -9,7 +9,8 @@ logger = logging.getLogger(__name__)
 _client = None
 
 INIT_DB_DIR = Path(__file__).parent.parent / "docker" / "clickhouse" / "init-db"
-LATER_SCHEMA_FILES = ["0004_responder.sql", "0005_payloads.sql", "0006_ti.sql", "0007_labels.sql"]   # after deployment
+LATER_SCHEMA_FILES = ["0004_responder.sql", "0005_payloads.sql", "0006_ti.sql", "0007_labels.sql",
+                      "0008_groups.sql"]   # after deployment
 
 
 def get_client():

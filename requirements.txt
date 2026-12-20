@@ -6,3 +6,7 @@ prometheus-client==0.20.0
 python-dotenv==1.0.1
 schedule==1.2.2
 zstandard==0.25.0
+scikit-learn==1.10.0
+rapidfuzz==4.0.1
+numpy==2.5.5
+scipy==1.18.1

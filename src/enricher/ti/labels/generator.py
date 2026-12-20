@@ -222,6 +222,8 @@ def data_end(day: date) -> datetime:
 
 def asn_reader():
     if not ASN_DB.exists():
+        logger.warning(f"GeoLite2-ASN not found ({ASN_DB}): prefix stays empty, ASN from source_enrichment. "
+                       f"Run by hand: set GEOIP_DB_DIR as the service does (setup.sh: <project>/docker/geoip)")
         return None
     return maxminddb.open_database(str(ASN_DB))
 
