@@ -96,7 +96,10 @@ def check_day(db, day: date, overrides: dict, repeats: int, drop: float) -> dict
             with P.overridden({name: value}):
                 shifted = run(data)
             j = checks.best_jaccard(base_sets, shifted.sets())
-            out["shifts"].append({"setting": name, "value": value, "groups": len(shifted.groups), "jaccard": j})
+            left_out = checks.cannot_exist(base, name, value)
+            out["shifts"].append({"setting": name, "value": value, "groups": len(shifted.groups), "jaccard_all": j,
+                                  "jaccard": {g: v for g, v in j.items() if g not in left_out},
+                                  "left_out": len(left_out & j.keys())})
             log(f"{day}: shift {name}={value}: {len(shifted.groups)} groups")
     out["link_by_group"] = link_by_group
     out["size_by_group"] = {g: len(m) for g, m in groups.items()}
@@ -153,9 +156,12 @@ def write(results: list[dict], skipped: list[str], overrides: dict, repeats: int
                                   min_jaccard=float(np.min(s)), result=checks.stability_class(float(np.mean(s)))))
         for s in r["shifts"]:
             vals = list(s["jaccard"].values())
+            every = list(s["jaccard_all"].values())
             shift_rows.append(dict(day=d, setting=s["setting"], value=s["value"], groups_after=s["groups"],
                                    groups=len(vals), stable=sum(v >= JACCARD_STABLE for v in vals),
-                                   mean_jaccard=float(np.mean(vals)) if vals else math.nan))
+                                   mean_jaccard=float(np.mean(vals)) if vals else math.nan,
+                                   left_out=s["left_out"], groups_all=len(every),
+                                   stable_all=sum(v >= JACCARD_STABLE for v in every)))
         link_rows += [dict(day=d, **x) for x in r["links"]]
         pg_rows += [dict(day=d, **x) for x in r["payload_groups"]]
         reasons, protocols = r["without_vector"]
@@ -181,7 +187,9 @@ def write(results: list[dict], skipped: list[str], overrides: dict, repeats: int
              + (f"; skipped (not complete): {', '.join(skipped)}" if skipped else ""),
              f"- check 2: random groups per group = max(1000, 200 x tested groups of the day), each member replaced by a "
              f"source with its top port that entered the clustering (or is in a group); Holm per day and feature",
-             f"- check 3: {repeats} repeats leaving out {drop:.0%} of the sources; one run per shifted setting"
+             f"- check 3: {repeats} repeats leaving out {drop:.0%} of the sources; one run per shifted setting, a raised "
+             f"minimum cluster size leaves out the smaller groups of its view (they cannot exist; stability_shifts.csv "
+             f"keeps the counts over all groups)"
              if repeats else "- check 3: left out (--repeats 0)",
              f"- computed {datetime.now(timezone.utc):%Y-%m-%d %H:%M} UTC", "",
              "## Verdicts (criteria fixed 11. 12., before the first result)", "",
@@ -204,12 +212,14 @@ def write(results: list[dict], skipped: list[str], overrides: dict, repeats: int
         by_shift: dict = {}
         for x in shift_rows:
             k = (x["setting"], x["value"])
-            by_shift.setdefault(k, [0, 0])
+            by_shift.setdefault(k, [0, 0, 0])
             by_shift[k][0] += x["stable"]
             by_shift[k][1] += x["groups"]
-        for (name, value), (s, n) in by_shift.items():
+            by_shift[k][2] += x["left_out"]
+        for (name, value), (s, n, e) in by_shift.items():
             lines.append(f"| 3 stability: {name}={value} | Jaccard >= {JACCARD_STABLE} in > 50 % of groups | "
-                         f"{_share(s, n)} | {_f(bool(n) and s > MAJORITY * n)} |")
+                         f"{_share(s, n)}{f' ({e} smaller groups left out)' if e else ''} "
+                         f"| {_f(bool(n) and s > MAJORITY * n)} |")
     lines += ["", "A criterion not met is a result, not a failure; the limits are not changed afterwards.", ""]
 
     for r in results:
@@ -259,7 +269,7 @@ def write(results: list[dict], skipped: list[str], overrides: dict, repeats: int
                       f"resampling: {c['stable']} stable (>= 0.75), {c['hint']} a hint (0.6-0.75), "
                       f"{c['unstable']} unstable (< 0.6) of {len(s)} groups", ""]
             lines += _table([x for x in shift_rows if x["day"] == d],
-                            ["setting", "value", "groups_after", "groups", "stable", "mean_jaccard"])
+                            ["setting", "value", "groups_after", "groups", "stable", "mean_jaccard", "left_out"])
     (out / "summary.md").write_text("\n".join(lines) + "\n")
     return summary
 

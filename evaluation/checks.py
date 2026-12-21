@@ -151,6 +151,18 @@ def shifts(overrides: dict) -> list[tuple[str, object]]:
     return out
 
 
+SHIFT_VIEW = {"PAYLOAD_MIN_CLUSTER": "payload", "BEHAVIOUR_MIN_CLUSTER": "behaviour"}
+
+
+def cannot_exist(result, name: str, value) -> set:
+    """Groups the shifted setting cannot produce: a raised minimum cluster size of one view rules out that view's
+    smaller groups - they are left out of the comparison, as resampling compares the kept sources only"""
+    view = SHIFT_VIEW.get(name)
+    if view is None:
+        return set()
+    return {g.run_group for g in result.groups if origin(g) == view and len(g.members) < value}
+
+
 def stability_class(j: float) -> str:
     return "stable" if j >= 0.75 else "hint" if j >= 0.6 else "unstable"
 
