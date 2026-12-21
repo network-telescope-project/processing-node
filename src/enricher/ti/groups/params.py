@@ -5,7 +5,7 @@ import json
 import sys
 from contextlib import contextmanager
 
-PARAMS_VERSION = 1
+PARAMS_VERSION = 2              # 2: COMMON_FAMILY_SHARE 0.05 -> 0.20 (step 6, 21. 12.)
 
 WINDOW_HOURS = 24
 
@@ -16,7 +16,7 @@ FAMILY_MIN_CLUSTER = 2          # [default]
 FAMILY_MAX_DISTANCE = 0.20      # [default] to the family's most common template (N2)
 
 # Payload view
-COMMON_FAMILY_SHARE = 0.05      # [default] a family sent by >= 5% of the sources with payload weighs 0 (K5)
+COMMON_FAMILY_SHARE = 0.20      # a family sent by >= 20% of the sources with payload weighs 0 (K5; step 6 chose 20% over 5% and none)
 MIN_FAMILY_SOURCES = 3          # [default] a family sent by fewer sources weighs 0
 SVD_COMPONENTS = 50
 PAYLOAD_MIN_CLUSTER = 10        # [default]
